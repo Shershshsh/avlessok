@@ -1,0 +1,6 @@
+{
+  "name": "vlessok",
+  "description": "A native, highly performant Android VLESS VPN client with Reality, SplitHTTP, and gRPC transport support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
