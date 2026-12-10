@@ -1,21 +1,29 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# vlessok R8 / ProGuard rules
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Preserve clean stack traces for crash diagnostics
+-keepattributes SourceFile,LineNumberTable,*Annotation*,Signature,InnerClasses,EnclosingMethod
+-renamesourcefileattribute SourceFile
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Keep all native JNI methods (hevtunnel / hev-socks5-tunnel)
+-keep class com.zaneschepke.** { *; }
+-keep class hev.htproxy.** { *; }
+-keepclasseswithmembernames,includedescriptorclasses class * {
+    native <methods>;
+}
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Keep Room entities, DAOs, and generated database classes
+-keep class com.example.data.** { *; }
+-keep class * extends androidx.room.RoomDatabase { *; }
+-keep @androidx.room.Entity class * { *; }
+-keep @androidx.room.Dao interface * { *; }
+
+# Keep Android entry points declared in AndroidManifest.xml
+-keep public class com.example.MainActivity { *; }
+-keep public class com.example.vpn.VlessVpnService { *; }
+-keep public class com.example.vpn.VlessTileService { *; }
+-keep public class com.example.vpn.BootReceiver { *; }
+
+# Keep Kotlin Metadata & Coroutines internals safely
+-keep class kotlin.Metadata { *; }
+-dontwarn kotlinx.coroutines.**
+-dontwarn org.slf4j.**

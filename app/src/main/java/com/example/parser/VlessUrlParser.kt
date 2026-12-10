@@ -2,6 +2,7 @@ package com.example.parser
 
 import com.example.data.VlessProfile
 import java.net.URLDecoder
+import java.net.URLEncoder
 import java.util.Locale
 import java.util.UUID
 
@@ -14,15 +15,27 @@ object VlessUrlParser {
 
     private val SUPPORTED_TRANSPORTS = setOf("tcp", "splithttp", "xhttp", "grpc", "ws", "httpupgrade")
 
+    fun isSupportedProfileUri(url: String): Boolean {
+        val clean = url.trim().lowercase(Locale.ROOT)
+        return clean.startsWith("vless://") ||
+            clean.startsWith("hysteria2://") ||
+            clean.startsWith("hy2://")
+    }
+
     fun parseWithResult(url: String): ParseResult {
         val cleanUrl = url.trim()
         if (cleanUrl.isEmpty()) {
             return ParseResult.Error("Ссылка не может быть пустой.")
         }
-        if (!cleanUrl.startsWith("vless://", ignoreCase = true)) {
-            return ParseResult.Error("Неверный формат: ссылка должна начинаться с vless://")
+        return when {
+            cleanUrl.startsWith("vless://", ignoreCase = true) -> parseVless(cleanUrl)
+            cleanUrl.startsWith("hysteria2://", ignoreCase = true) -> parseHysteria2(cleanUrl, 12)
+            cleanUrl.startsWith("hy2://", ignoreCase = true) -> parseHysteria2(cleanUrl, 6)
+            else -> ParseResult.Error("Неверный формат: ссылка должна начинаться с vless://, hysteria2:// или hy2://")
         }
+    }
 
+    private fun parseVless(cleanUrl: String): ParseResult {
         return try {
             val uuidStart = 8
             val atIndex = cleanUrl.indexOf('@', startIndex = uuidStart)
@@ -33,84 +46,13 @@ object VlessUrlParser {
             if (uuid.isEmpty()) {
                 return ParseResult.Error("UUID не может быть пустым.")
             }
-            // Validate standard UUID format if length == 36
-            if (uuid.length == 36) {
-                try {
-                    UUID.fromString(uuid)
-                } catch (_: IllegalArgumentException) {
-                    return ParseResult.Error("Некорректный формат UUID.")
-                }
+            if (!isValidUuid(uuid)) {
+                return ParseResult.Error("Некорректный формат UUID.")
             }
 
-            var remaining = cleanUrl.substring(atIndex + 1)
-
-            // Parse alias/name from hash #
-            var alias = ""
-            val hashIndex = remaining.indexOf('#')
-            if (hashIndex != -1) {
-                val rawFragment = remaining.substring(hashIndex + 1)
-                alias = decodeSafely(rawFragment)
-                remaining = remaining.substring(0, hashIndex)
-            }
-
-            // Separate query parameters
-            var queryStr = ""
-            val queryIndex = remaining.indexOf('?')
-            if (queryIndex != -1) {
-                queryStr = remaining.substring(queryIndex + 1)
-                remaining = remaining.substring(0, queryIndex)
-            }
-
-            // Parse host and port (supporting IPv6 [::1]:443 as well as host:port)
-            val server: String
-            val port: Int
-            val trimmedHostPort = remaining.trim()
-            if (trimmedHostPort.startsWith("[")) {
-                val closeBracket = trimmedHostPort.indexOf(']')
-                if (closeBracket == -1) {
-                    return ParseResult.Error("Некорректный IPv6-адрес сервера.")
-                }
-                server = trimmedHostPort.substring(1, closeBracket).trim()
-                val afterBracket = trimmedHostPort.substring(closeBracket + 1).trim()
-                port = if (afterBracket.startsWith(":")) {
-                    afterBracket.substring(1).toIntOrNull()
-                        ?: return ParseResult.Error("Некорректный порт сервера.")
-                } else {
-                    443
-                }
-            } else {
-                val colonIndex = trimmedHostPort.lastIndexOf(':')
-                if (colonIndex != -1) {
-                    server = trimmedHostPort.substring(0, colonIndex).trim()
-                    val portStr = trimmedHostPort.substring(colonIndex + 1).trim()
-                    port = portStr.toIntOrNull()
-                        ?: return ParseResult.Error("Некорректный порт сервера: $portStr")
-                } else {
-                    server = trimmedHostPort
-                    port = 443
-                }
-            }
-
-            if (server.isEmpty()) {
-                return ParseResult.Error("Адрес сервера не указан.")
-            }
-            if (port !in 1..65535) {
-                return ParseResult.Error("Порт должен быть в диапазоне 1–65535.")
-            }
-
-            // Parse query parameters
-            val params = mutableMapOf<String, String>()
-            if (queryStr.isNotEmpty()) {
-                val pairs = queryStr.split("&")
-                for (pair in pairs) {
-                    val eqIndex = pair.indexOf('=')
-                    if (eqIndex != -1) {
-                        val key = pair.substring(0, eqIndex).lowercase(Locale.ROOT).trim()
-                        val value = decodeSafely(pair.substring(eqIndex + 1)).trim()
-                        params[key] = value
-                    }
-                }
-            }
+            val parsedTarget = splitHostQueryFragment(cleanUrl.substring(atIndex + 1))
+                ?: return ParseResult.Error("Некорректный адрес или порт сервера.")
+            val (server, port, params, alias) = parsedTarget
 
             val rawType = (params["type"] ?: "tcp").lowercase(Locale.ROOT)
             val type = if (rawType in SUPPORTED_TRANSPORTS) rawType else "tcp"
@@ -125,10 +67,9 @@ object VlessUrlParser {
             val flow = params["flow"] ?: ""
             val alpn = params["alpn"] ?: ""
             val xhttpMode = (params["mode"] ?: "auto").ifEmpty { "auto" }
-            val allowInsecure = params["allowinsecure"] == "1" ||
-                params["allowinsecure"].equals("true", ignoreCase = true) ||
-                params["insecure"] == "1" ||
-                params["insecure"].equals("true", ignoreCase = true)
+            val spiderX = (params["spx"] ?: params["spiderx"] ?: "/").ifEmpty { "/" }
+            val extra = params["extra"] ?: ""
+            val allowInsecure = isTruthy(params["allowinsecure"]) || isTruthy(params["insecure"])
 
             if (security == "reality" && pbk.isEmpty()) {
                 return ParseResult.Error("Для Reality не указан публичный ключ (pbk).")
@@ -155,12 +96,156 @@ object VlessUrlParser {
                     flow = flow,
                     alpn = alpn,
                     allowInsecure = allowInsecure,
-                    xhttpMode = xhttpMode
+                    xhttpMode = xhttpMode,
+                    spiderX = spiderX,
+                    extra = extra,
+                    protocol = VlessProfile.PROTOCOL_VLESS
                 )
             )
         } catch (e: Exception) {
-            ParseResult.Error("Ошибка разбора ссылки: ${e.message ?: "неизвестная ошибка"}")
+            ParseResult.Error("Ошибка разбора VLESS-ссылки: ${e.message ?: "неизвестная ошибка"}")
         }
+    }
+
+    private fun parseHysteria2(cleanUrl: String, schemeLength: Int): ParseResult {
+        return try {
+            val body = cleanUrl.substring(schemeLength)
+            val authorityEnd = listOf(body.indexOf('?'), body.indexOf('#'))
+                .filter { it >= 0 }
+                .minOrNull() ?: body.length
+            val authority = body.substring(0, authorityEnd)
+            val atIndex = authority.lastIndexOf('@')
+            if (atIndex <= 0) {
+                return ParseResult.Error("Для Hysteria 2 не указан пароль (auth) перед символом @.")
+            }
+
+            val auth = decodeSafely(authority.substring(0, atIndex)).trim()
+            if (auth.isEmpty()) {
+                return ParseResult.Error("Пароль Hysteria 2 не может быть пустым.")
+            }
+
+            val hostRest = body.substring(atIndex + 1)
+            val parsedTarget = splitHostQueryFragment(hostRest)
+                ?: return ParseResult.Error("Некорректный адрес или порт сервера Hysteria 2.")
+            val (server, port, params, alias) = parsedTarget
+
+            val sni = params["sni"] ?: params["peer"] ?: ""
+            val allowInsecure = isTruthy(params["insecure"]) || isTruthy(params["allowinsecure"])
+            val obfsType = (params["obfs"] ?: "").lowercase(Locale.ROOT).trim()
+            val obfsPassword = params["obfs-password"] ?: params["obfspassword"] ?: ""
+            val mport = (params["mport"] ?: params["ports"] ?: "").trim()
+            val alpn = params["alpn"] ?: ""
+            val upMbps = parseMbps(params["upmbps"] ?: params["up"])
+            val downMbps = parseMbps(params["downmbps"] ?: params["down"])
+
+            if (obfsType == "salamander" && obfsPassword.isEmpty()) {
+                return ParseResult.Error("Для обфускации Salamander не указан obfs-password.")
+            }
+
+            val finalName = if (alias.isNotEmpty()) alias else "$server:$port"
+
+            ParseResult.Success(
+                VlessProfile.createSecure(
+                    name = finalName,
+                    server = server,
+                    port = port,
+                    uuidStr = auth,
+                    type = "quic",
+                    security = "tls",
+                    sni = sni,
+                    alpn = alpn,
+                    allowInsecure = allowInsecure,
+                    protocol = VlessProfile.PROTOCOL_HYSTERIA2,
+                    obfsType = obfsType,
+                    obfsPasswordStr = obfsPassword,
+                    upMbps = upMbps,
+                    downMbps = downMbps,
+                    mport = mport
+                )
+            )
+        } catch (e: Exception) {
+            ParseResult.Error("Ошибка разбора Hysteria 2: ${e.message ?: "неизвестная ошибка"}")
+        }
+    }
+
+    private data class ParsedTarget(
+        val server: String,
+        val port: Int,
+        val params: Map<String, String>,
+        val alias: String
+    )
+
+    private fun splitHostQueryFragment(raw: String): ParsedTarget? {
+        var remaining = raw
+        var alias = ""
+        val hashIndex = remaining.indexOf('#')
+        if (hashIndex != -1) {
+            alias = decodeSafely(remaining.substring(hashIndex + 1))
+            remaining = remaining.substring(0, hashIndex)
+        }
+
+        var queryStr = ""
+        val queryIndex = remaining.indexOf('?')
+        if (queryIndex != -1) {
+            queryStr = remaining.substring(queryIndex + 1)
+            remaining = remaining.substring(0, queryIndex)
+        }
+
+        // Strip optional trailing slash before query (common in hy2://auth@host:443/?...)
+        val trimmedHostPort = remaining.trim().trimEnd('/')
+        if (trimmedHostPort.isEmpty()) return null
+
+        val server: String
+        val port: Int
+        if (trimmedHostPort.startsWith("[")) {
+            val closeBracket = trimmedHostPort.indexOf(']')
+            if (closeBracket == -1) return null
+            server = trimmedHostPort.substring(1, closeBracket).trim()
+            val afterBracket = trimmedHostPort.substring(closeBracket + 1).trim()
+            port = if (afterBracket.startsWith(":")) {
+                afterBracket.substring(1).toIntOrNull() ?: return null
+            } else if (afterBracket.isEmpty()) {
+                443
+            } else {
+                return null
+            }
+        } else {
+            val colonIndex = trimmedHostPort.lastIndexOf(':')
+            if (colonIndex != -1) {
+                server = trimmedHostPort.substring(0, colonIndex).trim()
+                val portStr = trimmedHostPort.substring(colonIndex + 1).trim()
+                port = portStr.toIntOrNull() ?: return null
+            } else {
+                server = trimmedHostPort
+                port = 443
+            }
+        }
+
+        if (server.isEmpty() || port !in 1..65535) return null
+
+        val params = mutableMapOf<String, String>()
+        if (queryStr.isNotEmpty()) {
+            for (pair in queryStr.split("&")) {
+                val eqIndex = pair.indexOf('=')
+                if (eqIndex != -1) {
+                    val key = pair.substring(0, eqIndex).lowercase(Locale.ROOT).trim()
+                    val value = decodeSafely(pair.substring(eqIndex + 1)).trim()
+                    params[key] = value
+                }
+            }
+        }
+
+        return ParsedTarget(server, port, params, alias)
+    }
+
+    private fun isTruthy(value: String?): Boolean {
+        return value == "1" || value.equals("true", ignoreCase = true)
+    }
+
+    private fun parseMbps(raw: String?): Int {
+        if (raw.isNullOrBlank()) return 0
+        val digits = raw.trim().takeWhile { it.isDigit() }
+        return digits.toIntOrNull()?.coerceIn(0, 10_000) ?: 0
     }
 
     fun parse(url: String): VlessProfile? {
@@ -174,7 +259,8 @@ object VlessUrlParser {
     )
 
     /**
-     * Parses one or multiple vless:// links from plain text or a Base64-encoded subscription payload.
+     * Parses one or multiple vless://, hysteria2://, or hy2:// links from plain text
+     * or a Base64-encoded subscription payload.
      */
     fun parseMultiple(rawInput: String): BatchParseResult {
         val trimmed = rawInput.trim()
@@ -182,7 +268,7 @@ object VlessUrlParser {
             return BatchParseResult(emptyList(), 1, "Текст или ссылка не могут быть пустыми.")
         }
 
-        val normalizedText = if (trimmed.contains("vless://", ignoreCase = true)) {
+        val normalizedText = if (containsSupportedScheme(trimmed)) {
             trimmed
         } else {
             decodeBase64Payload(trimmed) ?: trimmed
@@ -195,7 +281,7 @@ object VlessUrlParser {
             .toList()
 
         if (lines.isEmpty()) {
-            return BatchParseResult(emptyList(), 1, "Не найдено ни одной ссылки vless://.")
+            return BatchParseResult(emptyList(), 1, "Не найдено ни одной ссылки vless:// или hysteria2://.")
         }
 
         val profiles = mutableListOf<VlessProfile>()
@@ -215,18 +301,48 @@ object VlessUrlParser {
         return BatchParseResult(profiles, errorCount, firstError)
     }
 
+    private fun containsSupportedScheme(text: String): Boolean {
+        return text.contains("vless://", ignoreCase = true) ||
+            text.contains("hysteria2://", ignoreCase = true) ||
+            text.contains("hy2://", ignoreCase = true)
+    }
+
     fun toUrl(profile: VlessProfile): String {
         val encodedHost = if (profile.server.contains(":") && !profile.server.startsWith("[")) {
             "[${profile.server}]"
         } else {
             profile.server
         }
+        val fragment = encodePart(profile.name)
+
+        if (profile.isHysteria2) {
+            val params = linkedMapOf<String, String>()
+            if (profile.sni.isNotEmpty()) params["sni"] = profile.sni
+            if (profile.allowInsecure) params["insecure"] = "1"
+            if (profile.obfsType.isNotEmpty()) {
+                params["obfs"] = profile.obfsType
+                if (profile.obfsPassword.isNotEmpty()) {
+                    params["obfs-password"] = profile.obfsPassword
+                }
+            }
+            if (profile.mport.isNotEmpty()) params["mport"] = profile.mport
+            if (profile.upMbps > 0) params["upmbps"] = profile.upMbps.toString()
+            if (profile.downMbps > 0) params["downmbps"] = profile.downMbps.toString()
+            if (profile.alpn.isNotEmpty()) params["alpn"] = profile.alpn
+
+            val query = params.entries.joinToString("&") { (k, v) -> "$k=${encodePart(v)}" }
+            val queryPart = if (query.isNotEmpty()) "?$query" else ""
+            val encodedAuth = encodePart(profile.password)
+            return "hysteria2://$encodedAuth@$encodedHost:${profile.port}/$queryPart#$fragment"
+        }
+
         val params = linkedMapOf<String, String>()
         params["type"] = profile.type.ifEmpty { "tcp" }
         params["security"] = profile.security.ifEmpty { "none" }
         params["encryption"] = "none"
         if (profile.type == "xhttp" || profile.type == "splithttp") {
             params["mode"] = profile.xhttpMode.ifEmpty { "auto" }
+            if (profile.extra.isNotEmpty()) params["extra"] = profile.extra
         }
         if (profile.path.isNotEmpty()) params["path"] = profile.path
         if (profile.host.isNotEmpty()) params["host"] = profile.host
@@ -236,16 +352,18 @@ object VlessUrlParser {
         if (profile.security == "reality") {
             if (profile.pbk.isNotEmpty()) params["pbk"] = profile.pbk
             if (profile.sid.isNotEmpty()) params["sid"] = profile.sid
+            if (profile.spiderX.isNotEmpty() && profile.spiderX != "/") params["spx"] = profile.spiderX
         }
         if (profile.flow.isNotEmpty()) params["flow"] = profile.flow
         if (profile.alpn.isNotEmpty()) params["alpn"] = profile.alpn
         if (profile.allowInsecure) params["allowInsecure"] = "1"
 
-        val query = params.entries.joinToString("&") { (k, v) ->
-            "$k=${java.net.URLEncoder.encode(v, "UTF-8").replace("+", "%20")}"
-        }
-        val fragment = java.net.URLEncoder.encode(profile.name, "UTF-8").replace("+", "%20")
+        val query = params.entries.joinToString("&") { (k, v) -> "$k=${encodePart(v)}" }
         return "vless://${profile.uuid}@$encodedHost:${profile.port}?$query#$fragment"
+    }
+
+    private fun encodePart(value: String): String {
+        return URLEncoder.encode(value, "UTF-8").replace("+", "%20")
     }
 
     private fun decodeBase64Payload(raw: String): String? {
@@ -262,13 +380,29 @@ object VlessUrlParser {
         for (decoder in decoders) {
             try {
                 val decoded = String(decoder.decode(padded), Charsets.UTF_8)
-                if (decoded.contains("vless://", ignoreCase = true)) {
+                if (containsSupportedScheme(decoded)) {
                     return decoded
                 }
             } catch (_: Exception) {
             }
         }
         return null
+    }
+
+    fun isValidUuid(uuid: String): Boolean {
+        val trimmed = uuid.trim()
+        if (trimmed.isEmpty()) return false
+        return if (trimmed.length == 36) {
+            try {
+                UUID.fromString(trimmed)
+                true
+            } catch (_: IllegalArgumentException) {
+                false
+            }
+        } else {
+            // Allow custom short/non-standard VLESS IDs if non-whitespace
+            trimmed.none { it.isWhitespace() }
+        }
     }
 
     private fun decodeSafely(raw: String): String {

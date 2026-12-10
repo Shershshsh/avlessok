@@ -1,0 +1,589 @@
+package com.example
+
+import android.app.Application
+import android.os.Looper
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.config.SingBoxConfigGenerator
+import com.example.config.XrayConfigGenerator
+import com.example.data.AppDatabase
+import com.example.data.RoutingRule
+import com.example.data.RoutingRuleRepository
+import com.example.data.Subscription
+import com.example.data.SubscriptionRepository
+import com.example.data.VlessPreferencesRepository
+import com.example.data.VlessProfile
+import com.example.data.VlessProfileRepository
+import com.example.network.MtuDetector
+import com.example.parser.VlessUrlParser
+import com.example.ui.screens.EditProfileDialog
+import com.example.ui.screens.RulesScreen
+import com.example.ui.screens.SettingsScreen
+import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.viewmodel.VpnViewModel
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class StressAndRoutingRobolectricTest {
+
+    @get:Rule
+    val composeTestRule = createComposeRule()
+
+    private lateinit var app: Application
+    private lateinit var database: AppDatabase
+    private lateinit var profileRepo: VlessProfileRepository
+    private lateinit var ruleRepo: RoutingRuleRepository
+    private lateinit var prefsRepo: VlessPreferencesRepository
+    private lateinit var subRepo: SubscriptionRepository
+    private lateinit var viewModel: VpnViewModel
+
+    @Before
+    fun setup() {
+        app = ApplicationProvider.getApplicationContext()
+        database = Room.inMemoryDatabaseBuilder(app, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        profileRepo = VlessProfileRepository(database.profileDao())
+        ruleRepo = RoutingRuleRepository(database.routingRuleDao())
+        prefsRepo = VlessPreferencesRepository(app)
+        subRepo = SubscriptionRepository(database.subscriptionDao())
+        viewModel = VpnViewModel(app, profileRepo, ruleRepo, prefsRepo, subRepo)
+    }
+
+    @After
+    fun tearDown() {
+        database.close()
+    }
+
+    private fun awaitCondition(timeoutMs: Long = 3000L, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            if (condition()) return
+            Thread.sleep(20)
+        }
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertTrue("Condition was not satisfied within ${timeoutMs}ms", condition())
+    }
+
+    @Test
+    fun configMatrixStressTest_allTransportsSecuritiesModesAndEdgeRules() {
+        val transports = listOf("tcp", "xhttp", "splithttp", "ws", "grpc", "httpupgrade")
+        val securities = listOf("reality", "tls", "none")
+        val modes = listOf("GLOBAL", "RULE")
+
+        val complexRules = listOf(
+            RoutingRule(id = 1, type = RoutingRule.TYPE_GEOIP, value = "ru", action = RoutingRule.ACTION_DIRECT),
+            RoutingRule(id = 2, type = RoutingRule.TYPE_GEOSITE, value = "youtube", action = RoutingRule.ACTION_PROXY),
+            RoutingRule(id = 3, type = RoutingRule.TYPE_DOMAIN, value = "185.60.216.0/22", action = RoutingRule.ACTION_PROXY),
+            RoutingRule(id = 4, type = RoutingRule.TYPE_DOMAIN, value = "8.8.4.4", action = RoutingRule.ACTION_DIRECT),
+            RoutingRule(id = 5, type = RoutingRule.TYPE_DOMAIN, value = "ads.youtube.com", action = RoutingRule.ACTION_BLOCK),
+            RoutingRule(id = 6, type = RoutingRule.TYPE_DOMAIN, value = "youtube.com", action = RoutingRule.ACTION_PROXY),
+            RoutingRule(id = 7, type = RoutingRule.TYPE_GEOSITE, value = "category-ads-all", action = RoutingRule.ACTION_BLOCK),
+            RoutingRule(id = 8, type = RoutingRule.TYPE_PROCESS, value = "com.nonexistent.app", action = RoutingRule.ACTION_PROXY)
+        )
+
+        var totalConfigsChecked = 0
+        for (transport in transports) {
+            for (security in securities) {
+                for (mode in modes) {
+                    for (effectivePerApp in listOf(false, true)) {
+                        for (blockIpv6 in listOf(true, false)) {
+                            val profile = VlessProfile.createSecure(
+                                name = "Node-$transport-$security",
+                                server = if (security == "none") "192.168.100.10" else "vpn.example.com",
+                                port = 443,
+                                uuidStr = "12345678-1234-1234-1234-123456789abc",
+                                type = transport,
+                                security = security,
+                                sni = if (security != "none") "dl.google.com" else "",
+                                pbkStr = if (security == "reality") "dGVzdC1wdWJsaWMta2V5LTMyLWJ5dGVzLTAxMjM0NTY" else "",
+                                sid = if (security == "reality") "1a2b3c4d" else "",
+                                fp = "chrome",
+                                path = "/testpath",
+                                host = "cdn.example.com",
+                                serviceName = "grpc-svc",
+                                xhttpMode = "stream-up",
+                                flow = if (transport == "tcp" && security != "none") "xtls-rprx-vision" else "",
+                                extra = if (transport == "xhttp") "{\"noGRPCHeader\":true}" else "invalid-json-ignored"
+                            )
+
+                            if (transport == "xhttp" || transport == "splithttp") {
+                                val json = JSONObject(
+                                    XrayConfigGenerator.generate(
+                                        profile = profile,
+                                        routingMode = mode,
+                                        rules = complexRules,
+                                        dnsLeakProtection = true,
+                                        blockIpv6 = blockIpv6,
+                                        serverIp = "203.0.113.10",
+                                        hasGeoAssets = true,
+                                        effectivePerAppProxy = effectivePerApp
+                                    )
+                                )
+                                assertTrue(json.has("dns"))
+                                assertTrue(json.has("inbounds"))
+                                assertTrue(json.has("outbounds"))
+                                assertTrue(json.has("routing"))
+
+                                val routingRules = json.getJSONObject("routing").getJSONArray("rules")
+                                val serializedRules = routingRules.toString()
+                                val dnsSerialized = json.getJSONObject("dns").toString()
+
+                                // IP/CIDR entries must NOT pollute DNS domain rules
+                                assertFalse("CIDR must not appear in Xray DNS domains", dnsSerialized.contains("185.60.216.0"))
+                                assertFalse("IP must not appear in Xray DNS domains", dnsSerialized.contains("8.8.4.4"))
+
+                                val dumpDir = System.getProperty("vlessok.dumpConfigsDir") ?: System.getenv("VLESSOK_DUMP_CONFIGS_DIR")
+                                if (!dumpDir.isNullOrBlank()) {
+                                    val dir = java.io.File(dumpDir, "xray").apply { mkdirs() }
+                                    java.io.File(dir, "xray_${transport}_${security}_${mode}_perapp${effectivePerApp}_ipv6${blockIpv6}.json")
+                                        .writeText(json.toString(2))
+                                }
+
+                                if (mode == "RULE") {
+                                    val allXrayIps = (0 until routingRules.length()).flatMap { idx ->
+                                        val arr = routingRules.getJSONObject(idx).optJSONArray("ip")
+                                        if (arr != null) (0 until arr.length()).map { arr.getString(it) } else emptyList()
+                                    }
+                                    assertTrue("Expected 185.60.216.0/22 in Xray IP rules", allXrayIps.contains("185.60.216.0/22"))
+                                    assertTrue("Expected 8.8.4.4/32 in Xray IP rules", allXrayIps.contains("8.8.4.4/32"))
+
+                                    // Precedence: BLOCK domain (ads.youtube.com) must come before PROXY domain (youtube.com)
+                                    val idxAdsBlock = serializedRules.indexOf("domain:ads.youtube.com")
+                                    val idxYtProxy = serializedRules.indexOf("domain:youtube.com")
+                                    val idxGeositeYt = serializedRules.indexOf("geosite:youtube")
+                                    val idxGeoipRu = serializedRules.indexOf("geoip:ru")
+                                    assertTrue(idxAdsBlock in 0 until idxYtProxy)
+                                    assertTrue(idxYtProxy in 0 until idxGeositeYt)
+                                    assertTrue(idxGeositeYt in 0 until idxGeoipRu)
+
+                                    // Fallback outbound must match effectivePerAppProxy (not phantom uninstalled app rules!)
+                                    val lastRule = routingRules.getJSONObject(routingRules.length() - 1)
+                                    assertEquals(if (effectivePerApp) "proxy" else "direct", lastRule.getString("outboundTag"))
+                                } else {
+                                    val lastRule = routingRules.getJSONObject(routingRules.length() - 1)
+                                    assertEquals("proxy", lastRule.getString("outboundTag"))
+                                }
+                            } else {
+                                val json = JSONObject(
+                                    SingBoxConfigGenerator.generate(
+                                        profile = profile,
+                                        routingMode = mode,
+                                        rules = complexRules,
+                                        dnsLeakProtection = true,
+                                        blockIpv6 = blockIpv6,
+                                        serverIp = "203.0.113.10",
+                                        effectivePerAppProxy = effectivePerApp
+                                    )
+                                )
+                                assertTrue(json.has("dns"))
+                                assertTrue(json.has("inbounds"))
+                                assertTrue(json.has("outbounds"))
+                                assertTrue(json.has("route"))
+
+                                val dumpDir = System.getProperty("vlessok.dumpConfigsDir") ?: System.getenv("VLESSOK_DUMP_CONFIGS_DIR")
+                                if (!dumpDir.isNullOrBlank()) {
+                                    val dir = java.io.File(dumpDir, "singbox").apply { mkdirs() }
+                                    java.io.File(dir, "sb_${transport}_${security}_${mode}_perapp${effectivePerApp}_ipv6${blockIpv6}.json")
+                                        .writeText(json.toString(2))
+                                }
+
+                                val route = json.getJSONObject("route")
+                                val routeRulesArr = route.getJSONArray("rules")
+                                val routeRulesStr = routeRulesArr.toString()
+                                val dnsStr = json.getJSONObject("dns").toString()
+
+                                assertFalse("CIDR must not appear in sing-box DNS domain_suffix", dnsStr.contains("185.60.216.0"))
+                                assertFalse("IP must not appear in sing-box DNS domain_suffix", dnsStr.contains("8.8.4.4"))
+
+                                if (mode == "RULE") {
+                                    val allSbCidrs = (0 until routeRulesArr.length()).flatMap { idx ->
+                                        val arr = routeRulesArr.getJSONObject(idx).optJSONArray("ip_cidr")
+                                        if (arr != null) (0 until arr.length()).map { arr.getString(it) } else emptyList()
+                                    }
+                                    assertTrue("Expected 185.60.216.0/22 in sing-box ip_cidr rules", allSbCidrs.contains("185.60.216.0/22"))
+                                    assertTrue("Expected 8.8.4.4/32 in sing-box ip_cidr rules", allSbCidrs.contains("8.8.4.4/32"))
+
+                                    val idxAdsBlock = routeRulesStr.indexOf("ads.youtube.com")
+                                    val idxYtProxy = routeRulesStr.indexOf("\"youtube.com\"")
+                                    val idxGeositeYt = routeRulesStr.indexOf("geosite-youtube")
+                                    val idxGeoipRu = routeRulesStr.indexOf("geoip-ru")
+                                    assertTrue(idxAdsBlock in 0 until idxYtProxy)
+                                    assertTrue(idxYtProxy in 0 until idxGeositeYt)
+                                    assertTrue(idxGeositeYt in 0 until idxGeoipRu)
+
+                                    assertEquals(if (effectivePerApp) "proxy" else "direct", route.getString("final"))
+                                } else {
+                                    assertEquals("proxy", route.getString("final"))
+                                    assertFalse(route.has("rule_set"))
+                                }
+                            }
+                            totalConfigsChecked++
+                        }
+                    }
+                }
+            }
+        }
+        assertEquals(transports.size * securities.size * modes.size * 4, totalConfigsChecked)
+
+        // Hysteria 2 sing-box matrix (single port, port hopping mport, Salamander obfs, bandwidth caps, GLOBAL & RULE)
+        val hy2Variants = listOf(
+            "plain" to VlessProfile.createSecure(
+                name = "HY2-Plain",
+                server = "hy2.example.com",
+                port = 443,
+                uuidStr = "myHy2Pass123",
+                protocol = VlessProfile.PROTOCOL_HYSTERIA2,
+                type = "quic",
+                security = "tls",
+                sni = "hy2.example.com"
+            ),
+            "mport_salamander" to VlessProfile.createSecure(
+                name = "HY2-Full",
+                server = "hy2.example.com",
+                port = 443,
+                uuidStr = "myHy2Pass456",
+                protocol = VlessProfile.PROTOCOL_HYSTERIA2,
+                type = "quic",
+                security = "tls",
+                sni = "cdn.example.com",
+                alpn = "h3",
+                allowInsecure = true,
+                obfsType = "salamander",
+                obfsPasswordStr = "salKey99",
+                upMbps = 100,
+                downMbps = 500,
+                mport = "20000-50000"
+            )
+        )
+        for ((variantName, hy2Profile) in hy2Variants) {
+            for (mode in modes) {
+                val json = JSONObject(
+                    SingBoxConfigGenerator.generate(
+                        profile = hy2Profile,
+                        routingMode = mode,
+                        rules = complexRules,
+                        dnsLeakProtection = true,
+                        blockIpv6 = true,
+                        serverIp = "203.0.113.55",
+                        effectivePerAppProxy = false
+                    )
+                )
+                val outbounds = json.getJSONArray("outbounds")
+                val proxyOut = outbounds.getJSONObject(0)
+                assertEquals("hysteria2", proxyOut.getString("type"))
+                assertEquals(hy2Profile.password, proxyOut.getString("password"))
+                // Hysteria 2 QUIC TLS must NOT contain uTLS
+                assertFalse(proxyOut.getJSONObject("tls").has("utls"))
+                if (variantName == "mport_salamander") {
+                    assertFalse("server_port must not coexist with server_ports", proxyOut.has("server_port"))
+                    assertEquals("20000:50000", proxyOut.getJSONArray("server_ports").getString(0))
+                    assertEquals("30s", proxyOut.getString("hop_interval"))
+                    assertEquals("salamander", proxyOut.getJSONObject("obfs").getString("type"))
+                    assertEquals("salKey99", proxyOut.getJSONObject("obfs").getString("password"))
+                    assertEquals(100, proxyOut.getInt("up_mbps"))
+                    assertEquals(500, proxyOut.getInt("down_mbps"))
+                } else {
+                    assertEquals(443, proxyOut.getInt("server_port"))
+                    assertFalse(proxyOut.has("server_ports"))
+                }
+
+                val dumpDir = System.getProperty("vlessok.dumpConfigsDir") ?: System.getenv("VLESSOK_DUMP_CONFIGS_DIR")
+                if (!dumpDir.isNullOrBlank()) {
+                    val dir = java.io.File(dumpDir, "singbox").apply { mkdirs() }
+                    java.io.File(dir, "sb_hy2_${variantName}_${mode}.json")
+                        .writeText(json.toString(2))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun settingsScreen_selectsMtuPresetsAndPersists() {
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                SettingsScreen(viewModel = viewModel)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("mtu_option_1380").performScrollTo().performClick()
+        awaitCondition { viewModel.mtuSetting.value == 1380 }
+        assertEquals(1380, viewModel.mtuSetting.value)
+
+        composeTestRule.onNodeWithTag("mtu_option_auto").performScrollTo().performClick()
+        awaitCondition { viewModel.mtuSetting.value == MtuDetector.AUTO_MTU }
+        assertEquals(MtuDetector.AUTO_MTU, viewModel.mtuSetting.value)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w411dp-h891dp")
+    fun rulesScreen_showsGlobalModeWarningSwitchesToRuleAndCyclesRuleAction() {
+        viewModel.setRoutingMode("GLOBAL")
+        awaitCondition { viewModel.routingMode.value == "GLOBAL" }
+
+        runBlocking {
+            ruleRepo.insertRuleWithNormalization(RoutingRule.TYPE_DOMAIN, "example.org", RoutingRule.ACTION_PROXY)
+        }
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                RulesScreen(viewModel = viewModel)
+            }
+        }
+
+        composeTestRule.waitUntil(timeoutMillis = 3000) {
+            viewModel.routingRules.value.size == 1
+        }
+        composeTestRule.waitForIdle()
+
+        // Blank rule input disables the Add button
+        composeTestRule.onNodeWithTag("add_rule_button").assertIsNotEnabled()
+
+        // GLOBAL mode warning banner is shown and quick-switch button switches to RULE
+        composeTestRule.onNodeWithTag("global_mode_rules_warning").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("switch_to_rule_mode_button").performClick()
+        awaitCondition { viewModel.routingMode.value == "RULE" }
+
+        // One-tap action cycling: PROXY -> DIRECT -> BLOCK -> PROXY
+        val ruleId = viewModel.routingRules.value.first().id
+        composeTestRule.onNodeWithTag("cycle_rule_action_$ruleId").performClick()
+        awaitCondition { viewModel.routingRules.value.first().action == RoutingRule.ACTION_DIRECT }
+
+        composeTestRule.onNodeWithTag("cycle_rule_action_$ruleId").performClick()
+        awaitCondition { viewModel.routingRules.value.first().action == RoutingRule.ACTION_BLOCK }
+
+        composeTestRule.onNodeWithTag("cycle_rule_action_$ruleId").performClick()
+        awaitCondition { viewModel.routingRules.value.first().action == RoutingRule.ACTION_PROXY }
+    }
+
+    @Test
+    fun editProfileDialog_validatesXhttpExtraJsonAndSavesSpiderX() {
+        val sample = VlessUrlParser.parse(
+            "vless://12345678-1234-1234-1234-123456789abc@198.51.100.10:443?type=xhttp&security=reality&sni=dl.google.com&pbk=initialPbk#XhttpNode"
+        )!!
+        var savedExtra: String? = null
+        var savedSpiderX: String? = null
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                EditProfileDialog(
+                    profile = sample,
+                    onSave = { form ->
+                        savedExtra = form.extra
+                        savedSpiderX = form.spiderX
+                    },
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("save_profile_edit_button").assertIsEnabled()
+
+        // Invalid JSON disables Save button
+        composeTestRule.onNodeWithTag("edit_profile_extra").performScrollTo().performTextInput("{broken json")
+        composeTestRule.onNodeWithTag("save_profile_edit_button").assertIsNotEnabled()
+
+        // Valid JSON re-enables Save button
+        composeTestRule.onNodeWithTag("edit_profile_extra").performScrollTo().performTextReplacement("{\"noGRPCHeader\":true}")
+        composeTestRule.onNodeWithTag("edit_profile_spx").performScrollTo().performTextReplacement("/custom-spx")
+        composeTestRule.onNodeWithTag("save_profile_edit_button").assertIsEnabled().performClick()
+
+        assertEquals("{\"noGRPCHeader\":true}", savedExtra)
+        assertEquals("/custom-spx", savedSpiderX)
+    }
+
+    @Test
+    fun subscriptionLifecycle_replacesSubProfilesAtomicallyAndPreservesManualProfiles() = runBlocking {
+        val manualProfile = VlessProfile.createSecure(
+            name = "Manual-VLESS",
+            server = "198.51.100.1",
+            port = 443,
+            uuidStr = "12345678-1234-1234-1234-123456789abc",
+            type = "tcp",
+            security = "reality",
+            pbkStr = "testPbk"
+        )
+        profileRepo.insert(manualProfile)
+
+        val sub = Subscription(
+            name = "Test Sub",
+            url = "https://sub.example.com/feed",
+            totalBytes = 10_000_000L,
+            downloadBytes = 2_500_000L,
+            profileCount = 2
+        )
+        val subId = subRepo.upsert(sub)
+        val firstBatch = listOf(
+            VlessProfile.createSecure(
+                name = "Sub-Node-1",
+                server = "198.51.100.10",
+                port = 443,
+                uuidStr = "11111111-2222-3333-4444-555555555555",
+                type = "tcp",
+                security = "tls",
+                subscriptionId = subId
+            ),
+            VlessProfile.createSecure(
+                name = "Sub-Node-2",
+                server = "198.51.100.20",
+                port = 443,
+                uuidStr = "hy2Pass",
+                protocol = VlessProfile.PROTOCOL_HYSTERIA2,
+                type = "quic",
+                security = "tls",
+                subscriptionId = subId
+            )
+        )
+        profileRepo.replaceSubscriptionProfiles(subId, firstBatch)
+        val subNode2Id = profileRepo.getAllProfiles().first { it.server == "198.51.100.20" }.id
+        profileRepo.selectProfile(subNode2Id)
+
+        // Refresh subscription with updated list containing Sub-Node-2 (renamed) + Sub-Node-3
+        val secondBatch = listOf(
+            VlessProfile.createSecure(
+                name = "Sub-Node-2-Updated",
+                server = "198.51.100.20",
+                port = 443,
+                uuidStr = "hy2Pass",
+                protocol = VlessProfile.PROTOCOL_HYSTERIA2,
+                type = "quic",
+                security = "tls",
+                subscriptionId = subId
+            ),
+            VlessProfile.createSecure(
+                name = "Sub-Node-3",
+                server = "198.51.100.30",
+                port = 8443,
+                uuidStr = "99999999-2222-3333-4444-555555555555",
+                type = "tcp",
+                security = "tls",
+                subscriptionId = subId
+            )
+        )
+        profileRepo.replaceSubscriptionProfiles(subId, secondBatch)
+
+        val allAfterRefresh = profileRepo.getAllProfiles()
+        assertEquals(3, allAfterRefresh.size) // 1 manual + 2 sub
+        assertTrue(allAfterRefresh.any { it.name == "Manual-VLESS" && it.subscriptionId == null })
+        // Selection preserved on matching server:port:protocol (Sub-Node-2)
+        val selected = profileRepo.getSelectedProfile()
+        assertNotNull(selected)
+        assertEquals("198.51.100.20", selected!!.server)
+
+        // Delete subscription -> manual profile remains intact
+        profileRepo.deleteBySubscriptionId(subId)
+        val storedSub = subRepo.getById(subId)
+        assertNotNull(storedSub)
+        subRepo.delete(storedSub!!)
+        val remaining = profileRepo.getAllProfiles()
+        assertEquals(1, remaining.size)
+        assertEquals("Manual-VLESS", remaining.first().name)
+    }
+
+    @Test
+    fun deepLink_queuesAndImportsHysteria2Profile() {
+        val hy2Uri = "hy2://deepPass@hy2.deep.example.com:443?sni=hy2.deep.example.com&mport=30000-40000#DeepHY2"
+        viewModel.handleIncomingDeepLink(hy2Uri)
+        assertEquals(hy2Uri, viewModel.pendingDeepLinkUri.value)
+
+        viewModel.confirmImportPendingDeepLink()
+        awaitCondition { runBlocking { profileRepo.getAllProfiles().size == 1 } }
+        assertNull(viewModel.pendingDeepLinkUri.value)
+        val imported = runBlocking { profileRepo.getAllProfiles().first() }
+        assertTrue(imported.isHysteria2)
+        assertEquals("DeepHY2", imported.name)
+        assertEquals("30000-40000", imported.mport)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w411dp-h891dp")
+    fun settingsScreen_triggersQuickTilePinAndPersistsBootAutoStart() {
+        var pinClicked = false
+        var vpnSettingsClicked = false
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                SettingsScreen(
+                    viewModel = viewModel,
+                    onRequestPinQuickTile = { pinClicked = true },
+                    onOpenVpnSettings = { vpnSettingsClicked = true }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("pin_quick_tile_button").performScrollTo().performClick()
+        assertTrue(pinClicked)
+
+        composeTestRule.onNodeWithTag("switch_auto_connect_boot").performScrollTo().performClick()
+        awaitCondition { viewModel.autoConnectOnBootEnabled.value }
+        assertTrue(viewModel.autoConnectOnBootEnabled.value)
+
+        composeTestRule.onNodeWithTag("open_vpn_settings_button").performScrollTo().performClick()
+        assertTrue(vpnSettingsClicked)
+    }
+
+    @Test
+    fun editProfileDialog_switchesToHysteria2AndValidatesSalamanderPassword() {
+        val sample = VlessProfile.createSecure(
+            name = "Starter",
+            server = "hy2.example.com",
+            port = 443,
+            uuidStr = "myPass",
+            type = "tcp",
+            security = "tls"
+        )
+        var savedProtocol: String? = null
+        var savedMport: String? = null
+        var savedObfsPass: String? = null
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                EditProfileDialog(
+                    profile = sample,
+                    onSave = { form ->
+                        savedProtocol = form.protocol
+                        savedMport = form.mport
+                        savedObfsPass = form.obfsPassword
+                    },
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeTestRule.onNodeWithTag("edit_protocol_hysteria2").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("edit_profile_mport").performScrollTo().performTextInput("20000-30000")
+        composeTestRule.onNodeWithTag("edit_obfs_salamander").performScrollTo().performClick()
+        // Empty Salamander password disables Save
+        composeTestRule.onNodeWithTag("save_profile_edit_button").assertIsNotEnabled()
+
+        composeTestRule.onNodeWithTag("edit_profile_obfs_password").performScrollTo().performTextInput("salSecret")
+        composeTestRule.onNodeWithTag("save_profile_edit_button").assertIsEnabled().performClick()
+
+        assertEquals(VlessProfile.PROTOCOL_HYSTERIA2, savedProtocol)
+        assertEquals("20000-30000", savedMport)
+        assertEquals("salSecret", savedObfsPass)
+    }
+}

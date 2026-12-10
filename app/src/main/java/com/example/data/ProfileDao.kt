@@ -20,6 +20,12 @@ interface ProfileDao {
     @Query("SELECT * FROM vless_profiles WHERE isSelected = 1 LIMIT 1")
     suspend fun getSelectedProfile(): VlessProfile?
 
+    @Query("SELECT * FROM vless_profiles WHERE subscriptionId = :subscriptionId ORDER BY id DESC")
+    suspend fun getProfilesBySubscriptionId(subscriptionId: Long): List<VlessProfile>
+
+    @Query("DELETE FROM vless_profiles WHERE subscriptionId = :subscriptionId")
+    suspend fun deleteProfilesBySubscriptionId(subscriptionId: Long)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertProfile(profile: VlessProfile): Long
 
@@ -39,5 +45,51 @@ interface ProfileDao {
         if (profile != null) {
             updateProfile(profile.copy(isSelected = true))
         }
+    }
+
+    /**
+     * Atomically replaces all profiles belonging to [subscriptionId] while preserving
+     * selection if the previously selected server still exists in the refreshed subscription.
+     */
+    @Transaction
+    suspend fun replaceSubscriptionProfiles(
+        subscriptionId: Long,
+        newProfiles: List<VlessProfile>
+    ): Long? {
+        val currentSelected = getSelectedProfile()
+        val wasSelectedFromThisSub = currentSelected?.subscriptionId == subscriptionId
+        deleteProfilesBySubscriptionId(subscriptionId)
+
+        var exactMatchedId: Long? = null
+        var endpointMatchedId: Long? = null
+        var firstInsertedId: Long? = null
+        for (raw in newProfiles) {
+            val toInsert = raw.copy(id = 0, subscriptionId = subscriptionId, isSelected = false)
+            val newId = insertProfile(toInsert)
+            if (firstInsertedId == null) firstInsertedId = newId
+            if (wasSelectedFromThisSub && currentSelected != null) {
+                val sameEndpoint = raw.protocol == currentSelected.protocol &&
+                    raw.server.equals(currentSelected.server, ignoreCase = true) &&
+                    raw.port == currentSelected.port
+                if (sameEndpoint && raw.name == currentSelected.name && exactMatchedId == null) {
+                    exactMatchedId = newId
+                } else if (sameEndpoint && endpointMatchedId == null) {
+                    endpointMatchedId = newId
+                }
+            }
+        }
+        val matchedSelectedId = exactMatchedId ?: endpointMatchedId
+
+        val targetSelectedId = when {
+            matchedSelectedId != null -> matchedSelectedId
+            wasSelectedFromThisSub -> firstInsertedId ?: getAllProfiles().firstOrNull()?.id
+            currentSelected == null -> firstInsertedId
+            else -> null
+        }
+
+        if (targetSelectedId != null) {
+            selectProfile(targetSelectedId)
+        }
+        return targetSelectedId
     }
 }

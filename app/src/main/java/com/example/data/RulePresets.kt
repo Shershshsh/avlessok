@@ -87,7 +87,12 @@ object RulePresetEngine {
 
         if (preset.candidatePackages.isNotEmpty()) {
             val matchedInstalled = preset.candidatePackages.filter { it in installedPackageNames }
-            val packagesToAdd = matchedInstalled.ifEmpty { listOf(preset.candidatePackages.first()) }
+            // Only add uninstalled fallback package when preset has NO domain/geosite rules (e.g. BROWSERS)
+            val packagesToAdd = when {
+                matchedInstalled.isNotEmpty() -> matchedInstalled
+                preset.domains.isEmpty() && preset.geosites.isEmpty() -> listOf(preset.candidatePackages.first())
+                else -> emptyList()
+            }
             for (pkg in packagesToAdd) {
                 result.add(RuleSpec(RoutingRule.TYPE_PROCESS, pkg, preset.action))
             }
@@ -119,7 +124,8 @@ object RulePresetEngine {
                     it.action == preset.action
             }
         }
-        val packageMatched = if (preset.candidatePackages.isEmpty()) {
+        val hasDomainOrGeo = preset.domains.isNotEmpty() || preset.geosites.isNotEmpty()
+        val packageMatched = if (preset.candidatePackages.isEmpty() || hasDomainOrGeo) {
             true
         } else {
             preset.candidatePackages.any { pkg ->

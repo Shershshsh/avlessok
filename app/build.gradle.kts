@@ -18,8 +18,8 @@ android {
     applicationId = "com.vlessok.app"
     minSdk = 26
     targetSdk = 34
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = 2
+    versionName = "1.1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk {
@@ -46,7 +46,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       signingConfig = signingConfigs.getByName("release")
     }
@@ -140,41 +141,58 @@ tasks.register<Exec>("getLogs") {
 tasks.register("downloadSingBox") {
     notCompatibleWithConfigurationCache("Uses non-serializable Gradle script references and downloads external assets.")
     doLast {
-        val version = "1.13.11"
+        val version = "1.14.8"
+        val stampDir = file(".core-versions")
+        stampDir.mkdirs()
         val archMap = mapOf(
             "arm64" to "arm64-v8a",
             "arm" to "armeabi-v7a",
             "amd64" to "x86_64",
             "386" to "x86"
         )
-        
+
         for ((singBoxArch, androidAbi) in archMap) {
             val urlString = "https://github.com/SagerNet/sing-box/releases/download/v$version/sing-box-$version-android-$singBoxArch.tar.gz"
-            val destFile = file("build/tmp/sing-box-$singBoxArch.tar.gz")
+            val destFile = file("build/tmp/sing-box-$version-$singBoxArch.tar.gz")
             val targetJniFile = file("src/main/jniLibs/$androidAbi/libsing-box.so")
-            
-            if (targetJniFile.exists() && targetJniFile.length() > 10000000) {
+            val stampFile = file(".core-versions/sing-box-$androidAbi.txt")
+            val isVersionCurrent = stampFile.exists() && stampFile.readText().trim() == version
+
+            // Clean up any leftover extracted directories from previous tarTree copies
+            targetJniFile.parentFile.listFiles()?.forEach { child ->
+                if (child.isDirectory && child.name.startsWith("sing-box-")) {
+                    child.deleteRecursively()
+                }
+            }
+
+            if (isVersionCurrent && targetJniFile.exists() && targetJniFile.length() > 10_000_000) {
                 println("Cached sing-box $version binary for $androidAbi already exists, skipping download.")
                 continue
             }
-            
+
             try {
                 println("Downloading sing-box $version for $androidAbi from $urlString ...")
                 destFile.parentFile.mkdirs()
-                
+
                 val url = URI(urlString).toURL()
                 val conn = url.openConnection() as HttpURLConnection
                 conn.connectTimeout = 15000
-                conn.readTimeout = 15000
+                conn.readTimeout = 60000
+                conn.instanceFollowRedirects = true
+                if (conn.responseCode !in 200..299) {
+                    println("Warning: HTTP ${conn.responseCode} for $urlString")
+                    continue
+                }
                 conn.inputStream.use { input ->
                     destFile.outputStream().use { output ->
                         input.copyTo(output)
                     }
                 }
-                
+
                 println("Extracting $androidAbi binary from tar.gz ...")
                 targetJniFile.parentFile.mkdirs()
                 copy {
+                    includeEmptyDirs = false
                     from(tarTree(resources.gzip(destFile))) {
                         include("**/sing-box")
                         eachFile {
@@ -183,12 +201,13 @@ tasks.register("downloadSingBox") {
                     }
                     into(targetJniFile.parentFile)
                 }
-                println("Successfully extracted and placed jniLibs/$androidAbi/libsing-box.so!")
+                stampFile.writeText(version)
+                println("Successfully extracted and placed jniLibs/$androidAbi/libsing-box.so ($version)!")
             } catch (e: Exception) {
                 println("Warning: Failed to download or extract sing-box-$androidAbi: ${e.message}")
             }
         }
-        
+
         // Ensure assets directory is clean of huge binaries to prevent APK bloat
         val assetsDir = file("src/main/assets")
         if (assetsDir.exists()) {
@@ -205,70 +224,100 @@ tasks.register("downloadSingBox") {
 tasks.register("downloadXray") {
     notCompatibleWithConfigurationCache("Uses non-serializable Gradle script references and downloads external assets.")
     doLast {
-        val version = "25.3.6"
-        val archMap = mapOf(
-            "arm64-v8a" to "arm64-v8a"
+        val version = "26.11.9"
+        val stampDir = file(".core-versions")
+        stampDir.mkdirs()
+        val geoStampFile = file(".core-versions/xray-geo.txt")
+        var copiedGeoAssets = geoStampFile.exists() && geoStampFile.readText().trim() == version &&
+            file("src/main/assets/geoip.dat").exists() && file("src/main/assets/geosite.dat").exists()
+
+        val abiCandidates = linkedMapOf(
+            "arm64-v8a" to listOf("Xray-android-arm64-v8a.zip"),
+            "x86_64" to listOf("Xray-android-amd64.zip", "Xray-android-x86_64.zip"),
+            "armeabi-v7a" to listOf("Xray-android-arm32-v7a.zip", "Xray-android-armeabi-v7a.zip"),
+            "x86" to listOf("Xray-android-386.zip", "Xray-android-x86.zip")
         )
 
-        var copiedGeoAssets = false
         val assetsDir = file("src/main/assets")
 
-        for ((xrayArch, androidAbi) in archMap) {
-            val urlString = "https://github.com/XTLS/Xray-core/releases/download/v$version/Xray-android-$xrayArch.zip"
-            val destFile = file("build/tmp/Xray-android-$xrayArch.zip")
+        for ((androidAbi, archiveNames) in abiCandidates) {
             val targetJniFile = file("src/main/jniLibs/$androidAbi/libxray.so")
+            val stampFile = file(".core-versions/xray-$androidAbi.txt")
+            val isVersionCurrent = stampFile.exists() && stampFile.readText().trim() == version
 
-            if (targetJniFile.exists() && targetJniFile.length() > 10000000 &&
-                file("src/main/assets/geoip.dat").exists() && file("src/main/assets/geosite.dat").exists()
-            ) {
+            if (isVersionCurrent && targetJniFile.exists() && targetJniFile.length() > 10_000_000 && copiedGeoAssets) {
                 println("Cached Xray $version binary for $androidAbi already exists, skipping download.")
                 continue
             }
 
-            try {
-                println("Downloading Xray-core v$version for $androidAbi from $urlString ...")
-                destFile.parentFile.mkdirs()
-
-                val url = URI(urlString).toURL()
-                val conn = url.openConnection() as HttpURLConnection
-                conn.connectTimeout = 15000
-                conn.readTimeout = 30000
-                conn.instanceFollowRedirects = true
-                if (conn.responseCode !in 200..299) {
-                    println("Warning: HTTP ${conn.responseCode} for $urlString")
-                    continue
+            var downloadedArchive: java.io.File? = null
+            for (archiveName in archiveNames) {
+                val urlString = "https://github.com/XTLS/Xray-core/releases/download/v$version/$archiveName"
+                val destFile = file("build/tmp/$version-$archiveName")
+                if (destFile.exists() && destFile.length() > 5_000_000) {
+                    downloadedArchive = destFile
+                    break
                 }
-                conn.inputStream.use { input ->
-                    destFile.outputStream().use { output ->
-                        input.copyTo(output)
+                try {
+                    println("Trying Xray-core v$version for $androidAbi from $urlString ...")
+                    destFile.parentFile.mkdirs()
+
+                    val url = URI(urlString).toURL()
+                    val conn = url.openConnection() as HttpURLConnection
+                    conn.connectTimeout = 15000
+                    conn.readTimeout = 60000
+                    conn.instanceFollowRedirects = true
+                    if (conn.responseCode !in 200..299) {
+                        println("Note: HTTP ${conn.responseCode} for $archiveName")
+                        continue
                     }
+                    conn.inputStream.use { input ->
+                        destFile.outputStream().use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+                    downloadedArchive = destFile
+                    break
+                } catch (e: Exception) {
+                    println("Note: Failed $archiveName for $androidAbi: ${e.message}")
                 }
+            }
 
+            if (downloadedArchive == null) {
+                println("Info: No Xray-core v$version binary published for $androidAbi; continuing.")
+                continue
+            }
+
+            try {
                 println("Extracting libxray.so for $androidAbi ...")
                 targetJniFile.parentFile.mkdirs()
                 copy {
-                    from(zipTree(destFile)) {
-                        include("xray")
+                    includeEmptyDirs = false
+                    from(zipTree(downloadedArchive)) {
+                        include("xray", "**/xray")
                         eachFile {
                             path = "libxray.so"
                         }
                     }
                     into(targetJniFile.parentFile)
                 }
+                stampFile.writeText(version)
 
-                if (!copiedGeoAssets && (!file("src/main/assets/geoip.dat").exists() || !file("src/main/assets/geosite.dat").exists())) {
+                if (!copiedGeoAssets) {
                     assetsDir.mkdirs()
                     copy {
-                        from(zipTree(destFile)) {
+                        includeEmptyDirs = false
+                        from(zipTree(downloadedArchive)) {
                             include("geoip.dat", "geosite.dat")
                         }
                         into(assetsDir)
                     }
+                    geoStampFile.writeText(version)
                     copiedGeoAssets = true
                 }
-                println("Successfully extracted jniLibs/$androidAbi/libxray.so!")
+                println("Successfully extracted jniLibs/$androidAbi/libxray.so ($version)!")
             } catch (e: Exception) {
-                println("Warning: Failed to download or extract Xray-$androidAbi: ${e.message}")
+                println("Warning: Failed to extract Xray-$androidAbi: ${e.message}")
             }
         }
     }

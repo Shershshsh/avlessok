@@ -5,21 +5,29 @@ import android.security.keystore.KeyProperties
 import android.util.Log
 import java.security.KeyStore
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+/**
+ * Encrypts and decrypts sensitive profile fields (UUID, Reality public key) using Android Keystore AES-GCM,
+ * with an in-memory decrypt cache to avoid repeated Cipher allocations during Compose recompositions.
+ */
 object KeystoreManager {
     private const val TAG = "KeystoreManager"
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
     private const val KEY_ALIAS = "VlessVpnSecureKey"
     private const val TRANSFORMATION = "AES/GCM/NoPadding"
     private const val IV_SIZE = 12
+    private const val GCM_TAG_BYTES = 16
     private const val FALLBACK_PREFIX = "FALLBACK:"
 
     @Volatile
     private var cachedKey: SecretKey? = null
+
+    private val decryptCache = ConcurrentHashMap<String, String>()
 
     private fun getOrCreateSecretKey(): SecretKey? {
         cachedKey?.let { return it }
@@ -51,7 +59,7 @@ object KeystoreManager {
                     existing
                 }
             } catch (e: Throwable) {
-                Log.w(TAG, "AndroidKeyStore unavailable, falling back: ${e.message}")
+                safeLogWarn("AndroidKeyStore unavailable, falling back: ${e.message}")
                 null
             }
         }
@@ -70,36 +78,65 @@ object KeystoreManager {
             System.arraycopy(iv, 0, combined, 0, iv.size)
             System.arraycopy(encryptedBytes, 0, combined, iv.size, encryptedBytes.size)
 
-            Base64.getEncoder().encodeToString(combined)
+            val encoded = Base64.getEncoder().encodeToString(combined)
+            decryptCache[encoded] = plaintext
+            encoded
         } catch (e: Throwable) {
-            Log.e(TAG, "Encryption error, using fallback", e)
+            safeLogWarn("Encryption error, using fallback: ${e.message}")
             fallbackEncrypt(plaintext)
         }
     }
 
     fun decrypt(encryptedValue: String): String {
         if (encryptedValue.isEmpty()) return ""
-        if (encryptedValue.startsWith(FALLBACK_PREFIX)) {
-            return fallbackDecrypt(encryptedValue)
-        }
-        return try {
-            val combined = Base64.getDecoder().decode(encryptedValue)
-            if (combined.size <= IV_SIZE) return encryptedValue
+        decryptCache[encryptedValue]?.let { return it }
 
+        val decrypted = if (encryptedValue.startsWith(FALLBACK_PREFIX)) {
+            fallbackDecrypt(encryptedValue)
+        } else {
+            decryptAesGcm(encryptedValue)
+        }
+        if (decryptCache.size > 512) {
+            decryptCache.clear()
+        }
+        decryptCache[encryptedValue] = decrypted
+        return decrypted
+    }
+
+    private fun decryptAesGcm(encryptedValue: String): String {
+        val combined = try {
+            Base64.getDecoder().decode(encryptedValue)
+        } catch (_: IllegalArgumentException) {
+            // Plaintext value (e.g. test fixture or unencrypted legacy entry)
+            return encryptedValue
+        }
+
+        if (combined.size <= IV_SIZE + GCM_TAG_BYTES) {
+            return encryptedValue
+        }
+
+        return try {
+            val key = getOrCreateSecretKey() ?: return encryptedValue
             val iv = ByteArray(IV_SIZE)
             val encryptedBytes = ByteArray(combined.size - IV_SIZE)
             System.arraycopy(combined, 0, iv, 0, IV_SIZE)
             System.arraycopy(combined, IV_SIZE, encryptedBytes, 0, encryptedBytes.size)
 
-            val key = getOrCreateSecretKey() ?: return encryptedValue
             val cipher = Cipher.getInstance(TRANSFORMATION)
             val spec = GCMParameterSpec(128, iv)
             cipher.init(Cipher.DECRYPT_MODE, key, spec)
 
             String(cipher.doFinal(encryptedBytes), Charsets.UTF_8)
         } catch (e: Throwable) {
-            Log.e(TAG, "Decryption error", e)
+            safeLogWarn("Decryption skipped/failed, returning raw value: ${e.message}")
             encryptedValue
+        }
+    }
+
+    private fun safeLogWarn(message: String) {
+        try {
+            Log.w(TAG, message)
+        } catch (_: Throwable) {
         }
     }
 
@@ -110,7 +147,9 @@ object KeystoreManager {
         for (i in bytes.indices) {
             obf[i] = (bytes[i].toInt() xor key).toByte()
         }
-        return FALLBACK_PREFIX + Base64.getEncoder().encodeToString(obf)
+        val encoded = FALLBACK_PREFIX + Base64.getEncoder().encodeToString(obf)
+        decryptCache[encoded] = plain
+        return encoded
     }
 
     private fun fallbackDecrypt(crypto: String): String {
@@ -124,7 +163,7 @@ object KeystoreManager {
                 plain[i] = (bytes[i].toInt() xor key).toByte()
             }
             String(plain, Charsets.UTF_8)
-        } catch (e: Throwable) {
+        } catch (_: Throwable) {
             crypto
         }
     }

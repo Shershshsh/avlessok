@@ -18,17 +18,20 @@ object XrayConfigGenerator {
         dnsLeakProtection: Boolean = true,
         blockIpv6: Boolean = true,
         serverIp: String = "",
-        hasGeoAssets: Boolean = true
+        hasGeoAssets: Boolean = true,
+        effectivePerAppProxy: Boolean? = null
     ): String {
         val root = JSONObject()
 
         // 1. Log
-        root.put("log", JSONObject().put("loglevel", "warning"))
+        root.put("log", JSONObject().put("loglevel", "info"))
 
         val isGlobal = routingMode.equals("GLOBAL", ignoreCase = true)
         val proxyAppRules = rules.filter { it.action == RoutingRule.ACTION_PROXY && it.type == RoutingRule.TYPE_PROCESS }
-        val isPerAppProxy = !isGlobal && proxyAppRules.isNotEmpty()
-        val nonProcessRules = rules.filter { it.type != RoutingRule.TYPE_PROCESS }
+        val isPerAppProxy = effectivePerAppProxy ?: (!isGlobal && proxyAppRules.isNotEmpty())
+        val nonProcessRules = RoutingRule.sortByPrecedence(
+            rules.filter { it.type != RoutingRule.TYPE_PROCESS }
+        )
 
         // 2. DNS
         val dns = JSONObject()
@@ -36,13 +39,22 @@ object XrayConfigGenerator {
         val dnsServers = JSONArray()
 
         val isServerIp = profile.server.matches(Regex("^(\\d{1,3}\\.){3}\\d{1,3}$")) || profile.server.contains(":")
+        val needsBootstrapDns = dnsLeakProtection && (isGlobal || isPerAppProxy) && !isServerIp && profile.server.isNotBlank()
         if (dnsLeakProtection && (isGlobal || isPerAppProxy)) {
-            if (!isServerIp && profile.server.isNotBlank()) {
+            if (needsBootstrapDns) {
                 dnsServers.put(
                     JSONObject().apply {
-                        put("address", "1.1.1.1")
+                        put("address", "https+local://1.1.1.1/dns-query")
+                        put("domains", JSONArray().put("full:${profile.server}"))
+                        put("tag", "dns-bootstrap")
+                    }
+                )
+                dnsServers.put(
+                    JSONObject().apply {
+                        put("address", "8.8.8.8")
                         put("domains", JSONArray().put("full:${profile.server}"))
                         put("skipFallback", true)
+                        put("tag", "dns-bootstrap")
                     }
                 )
             }
@@ -52,16 +64,29 @@ object XrayConfigGenerator {
                     put("tag", "dns-remote")
                 }
             )
+            dnsServers.put(
+                JSONObject().apply {
+                    put("address", "https://8.8.8.8/dns-query")
+                    put("tag", "dns-remote")
+                }
+            )
             dnsServers.put("1.1.1.1")
         } else if (dnsLeakProtection) {
             val proxiedDomains = nonProcessRules
-                .filter { it.action == RoutingRule.ACTION_PROXY && it.type == RoutingRule.TYPE_DOMAIN }
+                .filter {
+                    it.action == RoutingRule.ACTION_PROXY &&
+                        it.type == RoutingRule.TYPE_DOMAIN &&
+                        !RoutingRule.isIpOrCidr(it.value)
+                }
                 .map { "domain:${it.value}" }
+                .distinct()
                 .toMutableList()
             if (hasGeoAssets) {
                 nonProcessRules
                     .filter { it.action == RoutingRule.ACTION_PROXY && it.type == RoutingRule.TYPE_GEOSITE }
-                    .forEach { proxiedDomains.add("geosite:${it.value}") }
+                    .map { "geosite:${it.value}" }
+                    .distinct()
+                    .forEach { proxiedDomains.add(it) }
             }
             if (proxiedDomains.isNotEmpty()) {
                 dnsServers.put(
@@ -72,8 +97,13 @@ object XrayConfigGenerator {
                     }
                 )
             }
+            dnsServers.put("https+local://1.1.1.1/dns-query")
+            dnsServers.put("https+local://8.8.8.8/dns-query")
+            dnsServers.put("8.8.8.8")
             dnsServers.put("1.1.1.1")
         } else {
+            dnsServers.put("https+local://1.1.1.1/dns-query")
+            dnsServers.put("8.8.8.8")
             dnsServers.put("1.1.1.1")
         }
         dns.put("servers", dnsServers)
@@ -90,6 +120,7 @@ object XrayConfigGenerator {
                 put("settings", JSONObject().apply {
                     put("auth", "noauth")
                     put("udp", true)
+                    put("ip", "127.0.0.1")
                 })
                 put("sniffing", JSONObject().apply {
                     put("enabled", true)
@@ -142,6 +173,16 @@ object XrayConfigGenerator {
                     if (profile.host.isNotEmpty()) {
                         put("host", profile.host)
                     }
+                    if (profile.extra.isNotBlank()) {
+                        val parsedExtra = try {
+                            JSONObject(profile.extra)
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (parsedExtra != null) {
+                            put("extra", parsedExtra)
+                        }
+                    }
                 })
             } else if (network == "ws") {
                 put("wsSettings", JSONObject().apply {
@@ -171,7 +212,7 @@ object XrayConfigGenerator {
                         put("serverName", profile.sni.ifEmpty { profile.server })
                         put("publicKey", profile.pbk)
                         put("shortId", profile.sid)
-                        put("spiderX", "/")
+                        put("spiderX", profile.spiderX.ifEmpty { "/" })
                     })
                 }
                 "tls" -> {
@@ -210,7 +251,8 @@ object XrayConfigGenerator {
         val directOutbound = JSONObject().apply {
             put("tag", "direct")
             put("protocol", "freedom")
-            put("settings", JSONObject().apply {
+            put("settings", JSONObject())
+            put("sockopt", JSONObject().apply {
                 put("domainStrategy", if (blockIpv6) "UseIPv4" else "AsIs")
             })
         }
@@ -251,6 +293,15 @@ object XrayConfigGenerator {
             put("outboundTag", "dns-out")
         })
 
+        // Resolve the VPN server hostname directly to avoid bootstrap loop
+        if (needsBootstrapDns) {
+            routingRules.put(JSONObject().apply {
+                put("type", "field")
+                put("inboundTag", JSONArray().put("dns-bootstrap"))
+                put("outboundTag", "direct")
+            })
+        }
+
         // Route remote DoH DNS queries through VLESS proxy
         if (dnsLeakProtection) {
             routingRules.put(JSONObject().apply {
@@ -269,11 +320,17 @@ object XrayConfigGenerator {
             })
         }
 
-        // Prevent server loop
+        // Prevent server loop (by resolved IP or domain fallback)
         if (serverIp.isNotEmpty()) {
             routingRules.put(JSONObject().apply {
                 put("type", "field")
                 put("ip", JSONArray().put(if (serverIp.contains(":")) "$serverIp/128" else "$serverIp/32"))
+                put("outboundTag", "direct")
+            })
+        } else if (!isServerIp && profile.server.isNotBlank()) {
+            routingRules.put(JSONObject().apply {
+                put("type", "field")
+                put("domain", JSONArray().put("full:${profile.server}"))
                 put("outboundTag", "direct")
             })
         }
@@ -301,6 +358,8 @@ object XrayConfigGenerator {
 
         if (!isGlobal) {
             for (rule in nonProcessRules) {
+                val cleanValue = rule.value.trim()
+                if (cleanValue.isEmpty()) continue
                 val outboundTag = when (rule.action) {
                     RoutingRule.ACTION_PROXY -> "proxy"
                     RoutingRule.ACTION_DIRECT -> "direct"
@@ -310,21 +369,25 @@ object XrayConfigGenerator {
                     RoutingRule.TYPE_DOMAIN -> {
                         routingRules.put(JSONObject().apply {
                             put("type", "field")
-                            put("domain", JSONArray().put("domain:${rule.value}"))
+                            if (RoutingRule.isIpOrCidr(cleanValue)) {
+                                put("ip", JSONArray().put(RoutingRule.toCidr(cleanValue)))
+                            } else {
+                                put("domain", JSONArray().put("domain:$cleanValue"))
+                            }
                             put("outboundTag", outboundTag)
                         })
                     }
                     RoutingRule.TYPE_GEOSITE -> if (hasGeoAssets) {
                         routingRules.put(JSONObject().apply {
                             put("type", "field")
-                            put("domain", JSONArray().put("geosite:${rule.value}"))
+                            put("domain", JSONArray().put("geosite:$cleanValue"))
                             put("outboundTag", outboundTag)
                         })
                     }
                     RoutingRule.TYPE_GEOIP -> if (hasGeoAssets) {
                         routingRules.put(JSONObject().apply {
                             put("type", "field")
-                            put("ip", JSONArray().put("geoip:${rule.value}"))
+                            put("ip", JSONArray().put("geoip:$cleanValue"))
                             put("outboundTag", outboundTag)
                         })
                     }

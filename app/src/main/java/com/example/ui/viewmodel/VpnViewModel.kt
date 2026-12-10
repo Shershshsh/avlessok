@@ -13,6 +13,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.*
 import com.example.log.VpnLogger
 import com.example.network.LatencyChecker
+import com.example.network.MtuDetector
 import com.example.network.SubscriptionFetcher
 import com.example.parser.VlessUrlParser
 import com.example.vpn.VlessVpnService
@@ -24,12 +25,15 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 class VpnViewModel(
     application: Application,
     private val profileRepository: VlessProfileRepository,
     private val routingRepository: RoutingRuleRepository,
-    private val preferencesRepository: VlessPreferencesRepository
+    private val preferencesRepository: VlessPreferencesRepository,
+    private val subscriptionRepository: SubscriptionRepository? = null
 ) : AndroidViewModel(application) {
 
     // Connection Info Streams mapped directly from VlessVpnService
@@ -43,6 +47,8 @@ class VpnViewModel(
     val singBoxOutputLog: StateFlow<List<String>> = VlessVpnService.singBoxOutputLog
     val singBoxVersion: StateFlow<String> = VlessVpnService.singBoxVersion
     val tunFd: StateFlow<Int> = VlessVpnService.tunFd
+    val activeMtu: StateFlow<Int> = VlessVpnService.activeMtu
+    val activeMtuSummary: StateFlow<String> = VlessVpnService.activeMtuSummary
 
     // Database Reactive Streams
     val allProfiles: StateFlow<List<VlessProfile>> = profileRepository.allProfiles
@@ -50,6 +56,15 @@ class VpnViewModel(
 
     val selectedProfile: StateFlow<VlessProfile?> = profileRepository.selectedProfile
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val allSubscriptions: StateFlow<List<Subscription>> = (subscriptionRepository?.allSubscriptions ?: flowOf(emptyList()))
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _refreshingSubscriptionIds = MutableStateFlow<Set<Long>>(emptySet())
+    val refreshingSubscriptionIds: StateFlow<Set<Long>> = _refreshingSubscriptionIds.asStateFlow()
+
+    private val _pendingDeepLinkUri = MutableStateFlow<String?>(null)
+    val pendingDeepLinkUri: StateFlow<String?> = _pendingDeepLinkUri.asStateFlow()
 
     val routingRules: StateFlow<List<RoutingRule>> = routingRepository.allRules
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -68,6 +83,15 @@ class VpnViewModel(
 
     val blockIpv6Enabled: StateFlow<Boolean> = settings.map { it.blockIpv6 }
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    val mtuSetting: StateFlow<Int> = settings.map { it.mtu }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, MtuDetector.AUTO_MTU)
+
+    val autoConnectOnBootEnabled: StateFlow<Boolean> = settings.map { it.autoConnectOnBoot }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    private val _detectedMtuPreview = MutableStateFlow(MtuDetector.detect(application, MtuDetector.AUTO_MTU))
+    val detectedMtuPreview: StateFlow<MtuDetector.MtuDetectionResult> = _detectedMtuPreview.asStateFlow()
 
     // Real-time traffic & session telemetry
     val rxSpeedBytesPerSec: StateFlow<Long> = VlessVpnService.rxSpeedBytesPerSec
@@ -98,6 +122,13 @@ class VpnViewModel(
 
     private val _isImporting = MutableStateFlow(false)
     val isImporting: StateFlow<Boolean> = _isImporting.asStateFlow()
+
+    private val _importError = MutableStateFlow<String?>(null)
+    val importError: StateFlow<String?> = _importError.asStateFlow()
+
+    fun clearImportError() {
+        _importError.value = null
+    }
 
     // Installed Applications management for Per-App routing rules
     private val _rawInstalledApps = MutableStateFlow<List<InstalledApp>>(emptyList())
@@ -172,6 +203,9 @@ class VpnViewModel(
             )
             _latencyMs.value = result
             _isPinging.value = false
+            if (isConnected && result == null) {
+                VpnLogger.log("Предупреждение: тестовый запрос через прокси не прошёл — трафик через сервер не отвечает. Проверьте журнал в «Диагностика».")
+            }
         }
     }
 
@@ -214,17 +248,23 @@ class VpnViewModel(
         pingAllJob?.cancel()
         pingAllJob = viewModelScope.launch {
             _isPingingAll.value = true
+            val semaphore = Semaphore(4)
             val results = coroutineScope {
                 profiles.map { prof ->
                     async(Dispatchers.IO) {
-                        prof.id to LatencyChecker.measureDirectTcp(prof.server, prof.port, timeoutMs = 2500)
+                        semaphore.withPermit {
+                            // Hysteria 2 runs over UDP/QUIC; attempt TCP probe on server port as a reachability hint
+                            prof.id to LatencyChecker.measureDirectTcp(prof.server, prof.port, timeoutMs = 2500)
+                        }
                     }
                 }.awaitAll().toMap()
             }
             _profileLatencies.value = results
             _isPingingAll.value = false
             val aliveCount = results.values.count { it != null }
-            _uiEvent.emit(UiEvent.ShowSnackbar("Проверено серверов: $aliveCount из ${profiles.size} отвечают"))
+            val hasHy2 = profiles.any { it.isHysteria2 }
+            val note = if (hasHy2) " (для Hysteria 2 точный пинг измеряется после подключения)" else ""
+            _uiEvent.emit(UiEvent.ShowSnackbar("Проверено серверов: $aliveCount из ${profiles.size} отвечают$note"))
         }
     }
 
@@ -257,75 +297,229 @@ class VpnViewModel(
         }
     }
 
-    fun addProfileFromUrl(rawInput: String) {
+    fun setMtu(mtu: Int) {
+        viewModelScope.launch {
+            val normalized = MtuDetector.normalizeConfiguredMtu(mtu)
+            if (mtuSetting.value == normalized) return@launch
+            preferencesRepository.setMtu(normalized)
+            _detectedMtuPreview.value = MtuDetector.detect(getApplication(), normalized)
+            val label = if (normalized == MtuDetector.AUTO_MTU) {
+                "Авто (${_detectedMtuPreview.value.mtu})"
+            } else {
+                "$normalized"
+            }
+            VpnLogger.log("MTU туннеля изменён: $label")
+            restartVpnIfActive(immediate = true, reason = "обновление MTU")
+        }
+    }
+
+    fun refreshDetectedMtu() {
+        _detectedMtuPreview.value = MtuDetector.detect(getApplication(), mtuSetting.value)
+    }
+
+    fun toggleAutoConnectOnBoot(enabled: Boolean) {
+        viewModelScope.launch {
+            if (autoConnectOnBootEnabled.value == enabled) return@launch
+            preferencesRepository.setAutoConnectOnBoot(enabled)
+            VpnLogger.log("Автозапуск после перезагрузки: ${if (enabled) "включён" else "отключён"}")
+        }
+    }
+
+    fun handleIncomingDeepLink(uriString: String?) {
+        val clean = uriString?.trim().orEmpty()
+        if (clean.isEmpty()) return
+        if (VlessUrlParser.isSupportedProfileUri(clean)) {
+            _pendingDeepLinkUri.value = clean
+        } else {
+            viewModelScope.launch {
+                _uiEvent.emit(UiEvent.ShowSnackbar("Неподдерживаемая ссылка: ожидается vless://, hysteria2:// или hy2://"))
+            }
+        }
+    }
+
+    fun dismissPendingDeepLink() {
+        _pendingDeepLinkUri.value = null
+    }
+
+    fun confirmImportPendingDeepLink() {
+        val uri = _pendingDeepLinkUri.value ?: return
+        _pendingDeepLinkUri.value = null
+        addProfileFromUrl(uri)
+    }
+
+    fun addProfileFromUrl(rawInput: String, customSubName: String = "", onSuccess: () -> Unit = {}) {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) {
-            viewModelScope.launch {
-                _uiEvent.emit(UiEvent.ShowSnackbar("Вставьте ссылку vless:// или URL подписки."))
-            }
+            _importError.value = "Вставьте ссылку vless://, hysteria2:// или URL подписки."
             return
         }
 
         viewModelScope.launch {
             _isImporting.value = true
+            _importError.value = null
             try {
-                val parsedProfiles: List<VlessProfile>
-                val skippedCount: Int
-
                 if (SubscriptionFetcher.isSubscriptionUrl(trimmed)) {
                     VpnLogger.log("Загрузка подписки...")
                     when (val fetchRes = SubscriptionFetcher.fetch(trimmed)) {
                         is SubscriptionFetcher.FetchResult.Error -> {
+                            _importError.value = fetchRes.message
                             _uiEvent.emit(UiEvent.ShowSnackbar(fetchRes.message))
                             VpnLogger.log("Ошибка подписки: ${fetchRes.message}")
                             return@launch
                         }
                         is SubscriptionFetcher.FetchResult.Success -> {
-                            parsedProfiles = fetchRes.profiles
-                            skippedCount = fetchRes.errorCount
+                            val subRepo = subscriptionRepository
+                            if (subRepo != null) {
+                                val resolvedName = customSubName.trim()
+                                    .ifEmpty { fetchRes.metadata.title?.trim().orEmpty() }
+                                    .ifEmpty { SubscriptionFetcher.defaultSubscriptionName(trimmed) }
+                                val subId = subRepo.upsert(
+                                    Subscription(
+                                        name = resolvedName,
+                                        url = trimmed,
+                                        lastUpdatedMs = System.currentTimeMillis(),
+                                        uploadBytes = fetchRes.metadata.uploadBytes,
+                                        downloadBytes = fetchRes.metadata.downloadBytes,
+                                        totalBytes = fetchRes.metadata.totalBytes,
+                                        expireEpochSec = fetchRes.metadata.expireEpochSec,
+                                        profileCount = fetchRes.profiles.size
+                                    )
+                                )
+                                profileRepository.replaceSubscriptionProfiles(subId, fetchRes.profiles)
+                                val summary = if (fetchRes.errorCount > 0) {
+                                    "Подписка «$resolvedName»: ${fetchRes.profiles.size} узлов (пропущено: ${fetchRes.errorCount})"
+                                } else {
+                                    "Подписка «$resolvedName» сохранена (${fetchRes.profiles.size} узлов)"
+                                }
+                                _uiEvent.emit(UiEvent.ShowSnackbar(summary))
+                                VpnLogger.log("Подписка «$resolvedName» загружена: ${fetchRes.profiles.size} проф.")
+                                onSuccess()
+                                return@launch
+                            } else {
+                                insertManualProfiles(fetchRes.profiles, fetchRes.errorCount, onSuccess)
+                                return@launch
+                            }
                         }
                     }
                 } else {
                     val batch = VlessUrlParser.parseMultiple(trimmed)
                     if (batch.profiles.isEmpty()) {
-                        val msg = batch.firstError ?: "Не удалось распознать ссылку VLESS."
+                        val msg = batch.firstError ?: "Не удалось распознать ссылку VLESS или Hysteria 2."
+                        _importError.value = msg
                         _uiEvent.emit(UiEvent.ShowSnackbar(msg))
-                        VpnLogger.log("Ошибка импорта VLESS: $msg")
+                        VpnLogger.log("Ошибка импорта профиля: $msg")
                         return@launch
                     }
-                    parsedProfiles = batch.profiles
-                    skippedCount = batch.errorCount
-                }
-
-                var insertedCount = 0
-                var firstInsertedId = -1L
-                for (profile in parsedProfiles) {
-                    val id = profileRepository.insert(profile)
-                    if (id > 0) {
-                        if (firstInsertedId <= 0L) firstInsertedId = id
-                        insertedCount++
-                    }
-                }
-
-                if (insertedCount > 0) {
-                    if (selectedProfile.value == null && firstInsertedId > 0L) {
-                        profileRepository.selectProfile(firstInsertedId)
-                    }
-                    val summary = when {
-                        insertedCount == 1 && skippedCount == 0 ->
-                            "Профиль «${parsedProfiles.first().name}» добавлен"
-                        skippedCount > 0 ->
-                            "Добавлено профилей: $insertedCount (пропущено с ошибками: $skippedCount)"
-                        else ->
-                            "Добавлено профилей: $insertedCount"
-                    }
-                    _uiEvent.emit(UiEvent.ShowSnackbar(summary))
-                    VpnLogger.log("Импорт завершён: добавлено $insertedCount проф.")
-                } else {
-                    _uiEvent.emit(UiEvent.ShowSnackbar("Не удалось сохранить профили в базу данных."))
+                    insertManualProfiles(batch.profiles, batch.errorCount, onSuccess)
                 }
             } finally {
                 _isImporting.value = false
+            }
+        }
+    }
+
+    private suspend fun insertManualProfiles(
+        parsedProfiles: List<VlessProfile>,
+        skippedCount: Int,
+        onSuccess: () -> Unit
+    ) {
+        var insertedCount = 0
+        var firstInsertedId = -1L
+        for (profile in parsedProfiles) {
+            val id = profileRepository.insert(profile)
+            if (id > 0) {
+                if (firstInsertedId <= 0L) firstInsertedId = id
+                insertedCount++
+            }
+        }
+
+        if (insertedCount > 0) {
+            if (selectedProfile.value == null && firstInsertedId > 0L) {
+                profileRepository.selectProfile(firstInsertedId)
+            }
+            val summary = when {
+                insertedCount == 1 && skippedCount == 0 ->
+                    "Профиль «${parsedProfiles.first().name}» добавлен"
+                skippedCount > 0 ->
+                    "Добавлено профилей: $insertedCount (пропущено с ошибками: $skippedCount)"
+                else ->
+                    "Добавлено профилей: $insertedCount"
+            }
+            _uiEvent.emit(UiEvent.ShowSnackbar(summary))
+            VpnLogger.log("Импорт завершён: добавлено $insertedCount проф.")
+            onSuccess()
+        } else {
+            val err = "Не удалось сохранить профили в базу данных."
+            _importError.value = err
+            _uiEvent.emit(UiEvent.ShowSnackbar(err))
+        }
+    }
+
+    fun refreshSubscription(subscription: Subscription) {
+        val subRepo = subscriptionRepository ?: return
+        if (subscription.id in _refreshingSubscriptionIds.value) return
+        viewModelScope.launch {
+            _refreshingSubscriptionIds.update { it + subscription.id }
+            try {
+                when (val res = SubscriptionFetcher.fetch(subscription.url)) {
+                    is SubscriptionFetcher.FetchResult.Error -> {
+                        _uiEvent.emit(UiEvent.ShowSnackbar("«${subscription.name}»: ${res.message}"))
+                        VpnLogger.log("Ошибка обновления подписки «${subscription.name}»: ${res.message}")
+                    }
+                    is SubscriptionFetcher.FetchResult.Success -> {
+                        val updatedSub = subscription.copy(
+                            name = res.metadata.title?.takeIf { it.isNotBlank() } ?: subscription.name,
+                            lastUpdatedMs = System.currentTimeMillis(),
+                            uploadBytes = res.metadata.uploadBytes,
+                            downloadBytes = res.metadata.downloadBytes,
+                            totalBytes = res.metadata.totalBytes,
+                            expireEpochSec = res.metadata.expireEpochSec,
+                            profileCount = res.profiles.size
+                        )
+                        subRepo.upsert(updatedSub)
+                        val activeBefore = activeProfile.value
+                        profileRepository.replaceSubscriptionProfiles(subscription.id, res.profiles)
+                        _uiEvent.emit(
+                            UiEvent.ShowSnackbar("Подписка «${updatedSub.name}» обновлена (${res.profiles.size} узлов)")
+                        )
+                        VpnLogger.log("Обновлена подписка «${updatedSub.name}»: ${res.profiles.size} узлов")
+                        if (activeBefore?.subscriptionId == subscription.id) {
+                            restartVpnIfActive(immediate = true, reason = "обновление подписки")
+                        }
+                    }
+                }
+            } finally {
+                _refreshingSubscriptionIds.update { it - subscription.id }
+            }
+        }
+    }
+
+    fun refreshAllSubscriptions() {
+        val subs = allSubscriptions.value
+        if (subs.isEmpty()) return
+        subs.forEach { refreshSubscription(it) }
+    }
+
+    fun deleteSubscription(subscription: Subscription) {
+        val subRepo = subscriptionRepository ?: return
+        viewModelScope.launch {
+            val activeWasFromSub = activeProfile.value?.subscriptionId == subscription.id
+            val selectedWasFromSub = selectedProfile.value?.subscriptionId == subscription.id
+            profileRepository.deleteBySubscriptionId(subscription.id)
+            subRepo.delete(subscription)
+            _uiEvent.emit(UiEvent.ShowSnackbar("Подписка «${subscription.name}» и её профили удалены."))
+            VpnLogger.log("Удалена подписка: ${subscription.name}")
+
+            if (selectedWasFromSub) {
+                val next = profileRepository.getAllProfiles().firstOrNull()
+                if (next != null) {
+                    profileRepository.selectProfile(next.id)
+                    if (activeWasFromSub) {
+                        restartVpnIfActive(immediate = true, reason = "удаление подписки")
+                    }
+                } else if (activeWasFromSub) {
+                    stopVpnService()
+                }
             }
         }
     }
@@ -335,32 +529,108 @@ class VpnViewModel(
         name: String,
         server: String,
         port: Int,
+        uuid: String = original.uuid,
+        type: String = original.type,
+        security: String = original.security,
         sni: String,
+        pbk: String = original.pbk,
         path: String,
+        host: String = original.host,
+        serviceName: String = original.serviceName,
         xhttpMode: String,
         fp: String,
-        sid: String
+        sid: String,
+        flow: String = original.flow,
+        alpn: String = original.alpn,
+        allowInsecure: Boolean = original.allowInsecure,
+        spiderX: String = original.spiderX,
+        extra: String = original.extra,
+        protocol: String = original.protocol,
+        obfsType: String = original.obfsType,
+        obfsPassword: String = original.obfsPassword,
+        upMbps: Int = original.upMbps,
+        downMbps: Int = original.downMbps,
+        mport: String = original.mport
     ) {
-        val cleanName = name.trim().ifEmpty { "${server.trim()}:$port" }
+        val cleanProtocol = if (protocol.equals(VlessProfile.PROTOCOL_HYSTERIA2, ignoreCase = true)) {
+            VlessProfile.PROTOCOL_HYSTERIA2
+        } else {
+            VlessProfile.PROTOCOL_VLESS
+        }
+        val isHy2 = cleanProtocol == VlessProfile.PROTOCOL_HYSTERIA2
         val cleanServer = server.trim()
+        val cleanUuid = uuid.trim()
+        val cleanSecurity = if (isHy2) "tls" else security.trim().lowercase().ifEmpty { "none" }
+        val cleanPbk = pbk.trim()
+        val cleanObfsType = obfsType.trim().lowercase()
+        val cleanObfsPassword = obfsPassword.trim()
+        val cleanName = name.trim().ifEmpty { "$cleanServer:$port" }
+
         if (cleanServer.isEmpty() || port !in 1..65535) {
             viewModelScope.launch {
                 _uiEvent.emit(UiEvent.ShowSnackbar("Укажите корректный адрес сервера и порт (1–65535)."))
             }
             return
         }
+        if (isHy2) {
+            if (cleanUuid.isEmpty()) {
+                viewModelScope.launch {
+                    _uiEvent.emit(UiEvent.ShowSnackbar("Укажите пароль (auth) для Hysteria 2."))
+                }
+                return
+            }
+            if (cleanObfsType == "salamander" && cleanObfsPassword.isEmpty()) {
+                viewModelScope.launch {
+                    _uiEvent.emit(UiEvent.ShowSnackbar("Для обфускации Salamander укажите пароль obfs-password."))
+                }
+                return
+            }
+        } else {
+            if (!VlessUrlParser.isValidUuid(cleanUuid)) {
+                viewModelScope.launch {
+                    _uiEvent.emit(UiEvent.ShowSnackbar("Укажите корректный UUID профиля."))
+                }
+                return
+            }
+            if (cleanSecurity == "reality" && cleanPbk.isEmpty()) {
+                viewModelScope.launch {
+                    _uiEvent.emit(UiEvent.ShowSnackbar("Для Reality необходимо указать публичный ключ (pbk)."))
+                }
+                return
+            }
+        }
 
         viewModelScope.launch {
-            val updated = original.copy(
+            val updated = VlessProfile.createSecure(
                 name = cleanName,
                 server = cleanServer,
                 port = port,
+                uuidStr = cleanUuid,
+                type = if (isHy2) "quic" else type.trim().lowercase().ifEmpty { "tcp" },
+                security = cleanSecurity,
                 sni = sni.trim(),
-                path = path.trim(),
-                xhttpMode = xhttpMode.trim().ifEmpty { "auto" },
+                pbkStr = cleanPbk,
+                sid = sid.trim(),
                 fp = fp.trim().ifEmpty { "chrome" },
-                sid = sid.trim()
-            )
+                path = path.trim(),
+                serviceName = serviceName.trim(),
+                host = host.trim(),
+                isSelected = original.isSelected,
+                flow = flow.trim(),
+                alpn = alpn.trim(),
+                allowInsecure = allowInsecure,
+                xhttpMode = xhttpMode.trim().ifEmpty { "auto" },
+                spiderX = spiderX.trim().ifEmpty { "/" },
+                extra = extra.trim(),
+                protocol = cleanProtocol,
+                subscriptionId = original.subscriptionId,
+                obfsType = cleanObfsType,
+                obfsPasswordStr = cleanObfsPassword,
+                upMbps = upMbps.coerceIn(0, 10_000),
+                downMbps = downMbps.coerceIn(0, 10_000),
+                mport = mport.trim()
+            ).copy(id = original.id)
+
             profileRepository.update(updated)
             _profileLatencies.update { it - original.id }
             _uiEvent.emit(UiEvent.ShowSnackbar("Профиль «$cleanName» обновлён"))
@@ -380,7 +650,7 @@ class VpnViewModel(
             VpnLogger.log("Удалён профиль: ${profile.name}")
 
             if (wasSelected) {
-                val remaining = allProfiles.value.filter { it.id != profile.id }
+                val remaining = profileRepository.getAllProfiles().filter { it.id != profile.id }
                 val firstProfile = remaining.firstOrNull()
                 if (firstProfile != null) {
                     profileRepository.selectProfile(firstProfile.id)
@@ -471,6 +741,19 @@ class VpnViewModel(
         }
     }
 
+    fun cycleRuleAction(rule: RoutingRule) {
+        val nextAction = if (rule.type == RoutingRule.TYPE_PROCESS) {
+            if (rule.action == RoutingRule.ACTION_PROXY) RoutingRule.ACTION_DIRECT else RoutingRule.ACTION_PROXY
+        } else {
+            when (rule.action) {
+                RoutingRule.ACTION_PROXY -> RoutingRule.ACTION_DIRECT
+                RoutingRule.ACTION_DIRECT -> RoutingRule.ACTION_BLOCK
+                else -> RoutingRule.ACTION_PROXY
+            }
+        }
+        addRoutingRule(rule.type, rule.value, nextAction)
+    }
+
     fun deleteRoutingRule(rule: RoutingRule) {
         viewModelScope.launch {
             routingRepository.deleteRule(rule)
@@ -478,6 +761,18 @@ class VpnViewModel(
             VpnLogger.log("Правило удалено: ${rule.type} = ${rule.value}")
             if (routingMode.value == "RULE") {
                 restartVpnIfActive(immediate = false, reason = "удаление правила")
+            }
+        }
+    }
+
+    fun clearAllRoutingRules() {
+        viewModelScope.launch {
+            if (routingRules.value.isEmpty()) return@launch
+            routingRepository.clearRules()
+            _uiEvent.emit(UiEvent.ShowSnackbar("Все правила маршрутизации удалены."))
+            VpnLogger.log("Все правила маршрутизации очищены.")
+            if (routingMode.value == "RULE") {
+                restartVpnIfActive(immediate = false, reason = "очистка правил")
             }
         }
     }
@@ -665,6 +960,7 @@ class VpnViewModel(
             putExtra(VlessVpnService.EXTRA_ROUTING_MODE, currentSettings.routingMode)
             putExtra(VlessVpnService.EXTRA_DNS_LEAK, currentSettings.dnsLeakProtection)
             putExtra(VlessVpnService.EXTRA_BLOCK_IPV6, currentSettings.blockIpv6)
+            putExtra(VlessVpnService.EXTRA_MTU, currentSettings.mtu)
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -678,7 +974,8 @@ class VpnViewModel(
         private val application: Application,
         private val profileRepository: VlessProfileRepository,
         private val routingRepository: RoutingRuleRepository,
-        private val preferencesRepository: VlessPreferencesRepository
+        private val preferencesRepository: VlessPreferencesRepository,
+        private val subscriptionRepository: SubscriptionRepository? = null
     ) : ViewModelProvider.Factory {
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             if (modelClass.isAssignableFrom(VpnViewModel::class.java)) {
@@ -687,7 +984,8 @@ class VpnViewModel(
                     application = application,
                     profileRepository = profileRepository,
                     routingRepository = routingRepository,
-                    preferencesRepository = preferencesRepository
+                    preferencesRepository = preferencesRepository,
+                    subscriptionRepository = subscriptionRepository
                 ) as T
             }
             throw IllegalArgumentException("Unknown ViewModel class")

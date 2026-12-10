@@ -7,10 +7,15 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-@Database(entities = [VlessProfile::class, RoutingRule::class], version = 4, exportSchema = false)
+@Database(
+    entities = [VlessProfile::class, RoutingRule::class, Subscription::class],
+    version = 6,
+    exportSchema = false
+)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun profileDao(): ProfileDao
     abstract fun routingRuleDao(): RoutingRuleDao
+    abstract fun subscriptionDao(): SubscriptionDao
 
     companion object {
         @Volatile
@@ -36,6 +41,41 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE vless_profiles ADD COLUMN spiderX TEXT NOT NULL DEFAULT '/'")
+                db.execSQL("ALTER TABLE vless_profiles ADD COLUMN extra TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE vless_profiles ADD COLUMN protocol TEXT NOT NULL DEFAULT 'vless'")
+                db.execSQL("ALTER TABLE vless_profiles ADD COLUMN subscriptionId INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE vless_profiles ADD COLUMN obfsType TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE vless_profiles ADD COLUMN obfsPasswordEncrypted TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE vless_profiles ADD COLUMN upMbps INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE vless_profiles ADD COLUMN downMbps INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE vless_profiles ADD COLUMN mport TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS subscriptions (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        name TEXT NOT NULL,
+                        url TEXT NOT NULL,
+                        lastUpdatedMs INTEGER NOT NULL,
+                        uploadBytes INTEGER NOT NULL,
+                        downloadBytes INTEGER NOT NULL,
+                        totalBytes INTEGER NOT NULL,
+                        expireEpochSec INTEGER NOT NULL,
+                        profileCount INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_subscriptions_url ON subscriptions (url)")
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -53,7 +93,13 @@ abstract class AppDatabase : RoomDatabase() {
                             }
                         }
                     })
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6
+                    )
                     .fallbackToDestructiveMigration(false)
                     .build()
                 INSTANCE = instance

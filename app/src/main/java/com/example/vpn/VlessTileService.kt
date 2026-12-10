@@ -30,18 +30,52 @@ class VlessTileService : TileService() {
             } catch (_: Exception) {
             }
         }
+
+        /**
+         * Requests Android 13+ (API 33+) to show the native system dialog pinning
+         * the vlessok Quick Settings tile directly into the notification shade.
+         * Returns false on older Android versions where manual addition is required.
+         */
+        fun requestPinTile(context: Context, onResult: (String) -> Unit): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                return false
+            }
+            return try {
+                val sbm = context.getSystemService(android.app.StatusBarManager::class.java)
+                    ?: return false
+                val component = ComponentName(context, VlessTileService::class.java)
+                val icon = android.graphics.drawable.Icon.createWithResource(context, R.drawable.ic_tile_vpn)
+                sbm.requestAddTileService(
+                    component,
+                    context.getString(R.string.qs_tile_label),
+                    icon,
+                    context.mainExecutor
+                ) { resultCode ->
+                    val message = when (resultCode) {
+                        android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED ->
+                            "Плитка «vlessok VPN» добавлена в шторку!"
+                        android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED ->
+                            "Плитка «vlessok VPN» уже находится в шторке."
+                        else ->
+                            "Добавление плитки отменено."
+                    }
+                    onResult(message)
+                }
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
     }
 
-    private var listenerScope: CoroutineScope? = null
+    private val tileScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var stateJob: Job? = null
+    private var clickJob: Job? = null
 
     override fun onStartListening() {
         super.onStartListening()
-        listenerScope?.cancel()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        listenerScope = scope
-
-        stateJob = scope.launch {
+        stateJob?.cancel()
+        stateJob = tileScope.launch {
             combine(
                 VlessVpnService.vpnState,
                 VlessVpnService.activeProfile
@@ -55,9 +89,14 @@ class VlessTileService : TileService() {
     override fun onStopListening() {
         stateJob?.cancel()
         stateJob = null
-        listenerScope?.cancel()
-        listenerScope = null
         super.onStopListening()
+    }
+
+    override fun onDestroy() {
+        clickJob?.cancel()
+        stateJob?.cancel()
+        tileScope.cancel()
+        super.onDestroy()
     }
 
     override fun onClick() {
@@ -79,7 +118,8 @@ class VlessTileService : TileService() {
                 return
             }
 
-            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            clickJob?.cancel()
+            clickJob = tileScope.launch(Dispatchers.IO) {
                 val db = AppDatabase.getDatabase(applicationContext)
                 val selected = db.profileDao().getSelectedProfile()
                 if (selected == null) {
@@ -93,6 +133,7 @@ class VlessTileService : TileService() {
                     putExtra(VlessVpnService.EXTRA_ROUTING_MODE, settings.routingMode)
                     putExtra(VlessVpnService.EXTRA_DNS_LEAK, settings.dnsLeakProtection)
                     putExtra(VlessVpnService.EXTRA_BLOCK_IPV6, settings.blockIpv6)
+                    putExtra(VlessVpnService.EXTRA_MTU, settings.mtu)
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     startForegroundService(intent)

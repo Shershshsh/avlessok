@@ -1,9 +1,0 @@
-repositories {
-    mavenCentral()
-}
-configurations {
-    libbox
-}
-dependencies {
-    libbox "io.nekohasekai:libbox:1.13.11"
-}

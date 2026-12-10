@@ -9,6 +9,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Apps
@@ -16,8 +18,12 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,8 +49,11 @@ fun RulesScreen(
     val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
     val isLoadingApps by viewModel.isLoadingApps.collectAsStateWithLifecycle()
     val activePresets by viewModel.activePresets.collectAsStateWithLifecycle()
+    val routingMode by viewModel.routingMode.collectAsStateWithLifecycle()
 
     var showAppPickerDialog by remember { mutableStateOf(false) }
+    var appPickerForInput by remember { mutableStateOf(false) }
+    var showClearConfirm by remember { mutableStateOf(false) }
 
     var ruleValue by remember { mutableStateOf("") }
 
@@ -57,7 +66,7 @@ fun RulesScreen(
     var selectedType by remember { mutableStateOf(RoutingRule.TYPE_DOMAIN) }
     var typeDropdownExpanded by remember { mutableStateOf(false) }
 
-    val actions = listOf(RoutingRule.ACTION_PROXY, RoutingRule.ACTION_BLOCK)
+    val actions = listOf(RoutingRule.ACTION_PROXY, RoutingRule.ACTION_DIRECT, RoutingRule.ACTION_BLOCK)
     var selectedAction by remember { mutableStateOf(RoutingRule.ACTION_PROXY) }
 
     if (showAppPickerDialog) {
@@ -68,11 +77,42 @@ fun RulesScreen(
             onSetAppRule = { pkg, action -> viewModel.setAppRule(pkg, action) },
             onRemoveAppRule = { pkg -> viewModel.removeAppRule(pkg) },
             onBatchSetRules = { pkgs, action -> viewModel.setBatchAppRules(pkgs, action) },
-            onSelectForInput = { pkg ->
-                selectedType = RoutingRule.TYPE_PROCESS
-                ruleValue = pkg
+            onSelectForInput = if (appPickerForInput) {
+                { pkg ->
+                    selectedType = RoutingRule.TYPE_PROCESS
+                    ruleValue = pkg
+                }
+            } else {
+                null
             },
             onDismiss = { showAppPickerDialog = false }
+        )
+    }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text("Очистить все правила?") },
+            text = { Text("Будут удалены все ${routingRules.size} правил(а) маршрутизации, включая выбранные приложения и пресеты.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.clearAllRoutingRules()
+                        showClearConfirm = false
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Очистить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) {
+                    Text("Отмена")
+                }
+            }
         )
     }
 
@@ -95,8 +135,56 @@ fun RulesScreen(
             modifier = Modifier.padding(top = 4.dp, bottom = 10.dp)
         )
 
+        if (routingMode == "GLOBAL") {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp)
+                    .testTag("global_mode_rules_warning"),
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.WarningAmber,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Сейчас включён режим GLOBAL — весь трафик идёт через VPN, пользовательские правила не применяются.",
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = { viewModel.setRoutingMode("RULE") },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .testTag("switch_to_rule_mode_button")
+                    ) {
+                        Text(
+                            text = "Включить RULE",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
         Button(
-            onClick = { showAppPickerDialog = true },
+            onClick = {
+                appPickerForInput = false
+                showAppPickerDialog = true
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
@@ -154,6 +242,36 @@ fun RulesScreen(
             }
         }
 
+        // Notice when Per-App PROXY whitelist and Domain/Geosite rules are combined in RULE mode
+        val hasProxyApps = routingRules.any { it.type == RoutingRule.TYPE_PROCESS && it.action == RoutingRule.ACTION_PROXY }
+        val hasDomainOrGeoRules = routingRules.any { it.type != RoutingRule.TYPE_PROCESS }
+        if (routingMode == "RULE" && hasProxyApps && hasDomainOrGeoRules) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Активен белый список приложений: через VPN идут только выбранные приложения, а доменные правила действуют внутри их трафика.",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
         Spacer(modifier = Modifier.height(8.dp))
 
         // Add New Rule Card
@@ -178,7 +296,7 @@ fun RulesScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(modifier = Modifier.weight(1.25f)) {
+                    Box(modifier = Modifier.weight(1.1f)) {
                         OutlinedCard(
                             onClick = { typeDropdownExpanded = true },
                             modifier = Modifier
@@ -225,7 +343,7 @@ fun RulesScreen(
 
                     Row(
                         modifier = Modifier
-                            .weight(1.75f)
+                            .weight(1.9f)
                             .clip(RoundedCornerShape(8.dp))
                             .background(MaterialTheme.colorScheme.surface)
                             .border(
@@ -242,19 +360,31 @@ fun RulesScreen(
                                 RoutingRule.ACTION_DIRECT -> MaterialTheme.colorScheme.secondary
                                 else -> MaterialTheme.colorScheme.error
                             }
-                            Text(
-                                text = actionLabel(action),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isChosen) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            val textColor = when {
+                                !isChosen -> MaterialTheme.colorScheme.onSurfaceVariant
+                                action == RoutingRule.ACTION_DIRECT -> MaterialTheme.colorScheme.onSecondary
+                                action == RoutingRule.ACTION_BLOCK -> MaterialTheme.colorScheme.onError
+                                else -> MaterialTheme.colorScheme.onPrimary
+                            }
+                            Box(
                                 modifier = Modifier
+                                    .weight(1f)
                                     .background(if (isChosen) color else Color.Transparent)
                                     .clickable { selectedAction = action }
-                                    .padding(horizontal = 6.dp, vertical = 12.dp)
-                                    .weight(1f),
-                                textAlign = TextAlign.Center,
-                                maxLines = 1
-                            )
+                                    .minimumInteractiveComponentSize()
+                                    .padding(horizontal = 4.dp, vertical = 12.dp)
+                                    .testTag("rule_action_${action.lowercase()}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = actionLabel(action),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = textColor,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
@@ -272,7 +402,7 @@ fun RulesScreen(
                         placeholder = {
                             Text(
                                 text = when (selectedType) {
-                                    RoutingRule.TYPE_DOMAIN -> "example.com"
+                                    RoutingRule.TYPE_DOMAIN -> "example.com или 185.60.216.0/22"
                                     RoutingRule.TYPE_GEOSITE -> "category-ads-all"
                                     RoutingRule.TYPE_GEOIP -> "ru, private"
                                     else -> "org.telegram.messenger"
@@ -282,7 +412,10 @@ fun RulesScreen(
                         },
                         trailingIcon = {
                             if (selectedType == RoutingRule.TYPE_PROCESS) {
-                                IconButton(onClick = { showAppPickerDialog = true }) {
+                                IconButton(onClick = {
+                                    appPickerForInput = true
+                                    showAppPickerDialog = true
+                                }) {
                                     Icon(
                                         Icons.Default.Apps,
                                         contentDescription = "Выбрать приложение из списка",
@@ -295,6 +428,15 @@ fun RulesScreen(
                             .weight(1f)
                             .testTag("rule_value_input"),
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                if (ruleValue.isNotBlank()) {
+                                    viewModel.addRoutingRule(selectedType, ruleValue, selectedAction)
+                                    ruleValue = ""
+                                }
+                            }
+                        ),
                         shape = RoundedCornerShape(8.dp),
                         textStyle = LocalTextStyle.current.copy(fontSize = 14.sp)
                     )
@@ -304,6 +446,7 @@ fun RulesScreen(
                             viewModel.addRoutingRule(selectedType, ruleValue, selectedAction)
                             ruleValue = ""
                         },
+                        enabled = ruleValue.isNotBlank(),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
@@ -316,7 +459,10 @@ fun RulesScreen(
                 if (selectedType == RoutingRule.TYPE_PROCESS) {
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(
-                        onClick = { showAppPickerDialog = true },
+                        onClick = {
+                            appPickerForInput = true
+                            showAppPickerDialog = true
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp),
@@ -331,7 +477,7 @@ fun RulesScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -344,9 +490,25 @@ fun RulesScreen(
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (routingRules.isNotEmpty()) {
+                TextButton(
+                    onClick = { showClearConfirm = true },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.testTag("clear_all_rules_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DeleteSweep,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp),
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Очистить все", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                }
+            }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(modifier = Modifier.height(6.dp))
 
         if (routingRules.isEmpty()) {
             Box(
@@ -371,6 +533,7 @@ fun RulesScreen(
                     RuleItemCard(
                         rule = rule,
                         installedApps = installedApps,
+                        onCycleAction = { viewModel.cycleRuleAction(rule) },
                         onDelete = { viewModel.deleteRoutingRule(rule) }
                     )
                 }
@@ -398,6 +561,7 @@ private fun actionLabel(action: String): String = when (action) {
 fun RuleItemCard(
     rule: RoutingRule,
     installedApps: List<InstalledApp>,
+    onCycleAction: () -> Unit = {},
     onDelete: () -> Unit
 ) {
     val actionColor = when (rule.action) {
@@ -479,17 +643,19 @@ fun RuleItemCard(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(actionColor.copy(alpha = 0.15f))
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                Surface(
+                    onClick = onCycleAction,
+                    shape = RoundedCornerShape(6.dp),
+                    color = actionColor.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, actionColor.copy(alpha = 0.35f)),
+                    modifier = Modifier.testTag("cycle_rule_action_${rule.id}")
                 ) {
                     Text(
                         text = actionLabel(rule.action),
                         color = actionColor,
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
 

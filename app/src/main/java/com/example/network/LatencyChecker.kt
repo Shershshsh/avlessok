@@ -8,13 +8,11 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.charset.StandardCharsets
 
+/**
+ * Measures direct TCP latency, end-to-end SOCKS5 tunnel round-trip latency, and external exit IP.
+ */
 object LatencyChecker {
 
-    /**
-     * Measures direct TCP handshake latency to the VLESS server when VPN is disconnected,
-     * or end-to-end tunnel latency through sing-box's local SOCKS5 proxy (127.0.0.1:20808)
-     * when VPN is active.
-     */
     suspend fun measureLatency(
         serverHost: String,
         serverPort: Int,
@@ -22,7 +20,7 @@ object LatencyChecker {
         localProxyPort: Int = 20809
     ): Long? = withContext(Dispatchers.IO) {
         if (isVpnConnected) {
-            measureViaSocks5(localProxyPort) ?: measureDirectTcp(serverHost, serverPort)
+            measureViaSocks5(localProxyPort)
         } else {
             measureDirectTcp(serverHost, serverPort)
         }
@@ -39,15 +37,13 @@ object LatencyChecker {
         } catch (_: Exception) {
             null
         } finally {
-            try {
-                socket.close()
-            } catch (_: Exception) {
-            }
+            closeQuietly(socket)
         }
     }
 
     /**
-     * Performs a lightweight SOCKS5 CONNECT + HTTP HEAD /generate_204 check via local sing-box mixed inbound.
+     * Performs a lightweight SOCKS5 CONNECT + HTTP HEAD /generate_204 check via local probe inbound,
+     * falling back to a secondary probe host if the primary endpoint does not answer.
      */
     fun measureViaSocks5(
         proxyPort: Int = 20809,
@@ -55,69 +51,38 @@ object LatencyChecker {
         targetPort: Int = 80,
         timeoutMs: Int = 4000
     ): Long? {
-        val socket = Socket()
+        measureSingleSocks5Probe(proxyPort, targetHost, targetPort, timeoutMs)?.let { return it }
+        if (!targetHost.equals("connectivitycheck.gstatic.com", ignoreCase = true)) {
+            return measureSingleSocks5Probe(proxyPort, "connectivitycheck.gstatic.com", 80, timeoutMs)
+        }
+        return null
+    }
+
+    private fun measureSingleSocks5Probe(
+        proxyPort: Int,
+        targetHost: String,
+        targetPort: Int,
+        timeoutMs: Int
+    ): Long? {
+        val start = System.nanoTime()
+        val conn = openSocks5TunnelSocket(proxyPort, targetHost, targetPort, timeoutMs) ?: return null
         return try {
-            socket.soTimeout = timeoutMs
-            socket.connect(InetSocketAddress("127.0.0.1", proxyPort), timeoutMs)
-            val out: OutputStream = socket.getOutputStream()
-            val input = BufferedInputStream(socket.getInputStream())
-
-            // SOCKS5 Greeting: version 5, 1 auth method (no auth = 0x00)
-            out.write(byteArrayOf(0x05, 0x01, 0x00))
-            out.flush()
-
-            val authResp = ByteArray(2)
-            if (readExact(input, authResp) != 2 || authResp[0] != 0x05.toByte() || authResp[1] != 0x00.toByte()) {
-                return null
-            }
-
-            // SOCKS5 CONNECT request with domain name (ATYP = 0x03)
-            val hostBytes = targetHost.toByteArray(StandardCharsets.US_ASCII)
-            val req = ByteArray(4 + 1 + hostBytes.size + 2)
-            req[0] = 0x05 // VER
-            req[1] = 0x01 // CMD CONNECT
-            req[2] = 0x00 // RSV
-            req[3] = 0x03 // ATYP DOMAINNAME
-            req[4] = hostBytes.size.toByte()
-            System.arraycopy(hostBytes, 0, req, 5, hostBytes.size)
-            req[5 + hostBytes.size] = ((targetPort shr 8) and 0xFF).toByte()
-            req[6 + hostBytes.size] = (targetPort and 0xFF).toByte()
-
-            val start = System.nanoTime()
-            out.write(req)
-            out.flush()
-
-            val header = ByteArray(4)
-            if (readExact(input, header) != 4 || header[1] != 0x00.toByte()) {
-                return null
-            }
-            // Drain bound address bytes depending on ATYP
-            when (header[3].toInt() and 0xFF) {
-                0x01 -> readExact(input, ByteArray(4 + 2))
-                0x04 -> readExact(input, ByteArray(16 + 2))
-                0x03 -> {
-                    val lenByte = input.read()
-                    if (lenByte > 0) readExact(input, ByteArray(lenByte + 2))
-                }
-            }
-
-            // Send tiny HTTP HEAD to measure full round-trip through VLESS tunnel
             val httpReq = "HEAD /generate_204 HTTP/1.1\r\nHost: $targetHost\r\nConnection: close\r\n\r\n"
-            out.write(httpReq.toByteArray(StandardCharsets.US_ASCII))
-            out.flush()
+            conn.out.write(httpReq.toByteArray(StandardCharsets.US_ASCII))
+            conn.out.flush()
 
-            val firstByte = input.read()
-            if (firstByte == -1) return null
+            val prefix = ByteArray(5)
+            val readCount = readExact(conn.input, prefix)
+            if (readCount < 5 || String(prefix, StandardCharsets.US_ASCII) != "HTTP/") {
+                return null
+            }
 
             val elapsedMs = (System.nanoTime() - start) / 1_000_000L
             elapsedMs.coerceAtLeast(1L)
         } catch (_: Exception) {
             null
         } finally {
-            try {
-                socket.close()
-            } catch (_: Exception) {
-            }
+            closeQuietly(conn.socket)
         }
     }
 
@@ -182,21 +147,55 @@ object LatencyChecker {
         timeoutMs: Int,
         parser: (String) -> ExitIpInfo?
     ): ExitIpInfo? {
+        val conn = openSocks5TunnelSocket(proxyPort, host, 80, timeoutMs) ?: return null
+        return try {
+            val httpReq = "GET $path HTTP/1.1\r\nHost: $host\r\nUser-Agent: curl/8.0\r\nConnection: close\r\n\r\n"
+            conn.out.write(httpReq.toByteArray(StandardCharsets.US_ASCII))
+            conn.out.flush()
+
+            val responseText = conn.input.bufferedReader(StandardCharsets.UTF_8).readText()
+            val body = responseText.substringAfter("\r\n\r\n", responseText)
+            parser(body)
+        } catch (_: Exception) {
+            null
+        } finally {
+            closeQuietly(conn.socket)
+        }
+    }
+
+    private data class Socks5Connection(
+        val socket: Socket,
+        val input: BufferedInputStream,
+        val out: OutputStream
+    )
+
+    private fun openSocks5TunnelSocket(
+        proxyPort: Int,
+        targetHost: String,
+        targetPort: Int,
+        timeoutMs: Int
+    ): Socks5Connection? {
+        val hostBytes = targetHost.toByteArray(StandardCharsets.US_ASCII)
+        if (hostBytes.isEmpty() || hostBytes.size > 255) return null
+
         val socket = Socket()
         return try {
             socket.soTimeout = timeoutMs
             socket.connect(InetSocketAddress("127.0.0.1", proxyPort), timeoutMs)
-            val out: OutputStream = socket.getOutputStream()
+            val out = socket.getOutputStream()
             val input = BufferedInputStream(socket.getInputStream())
 
+            // SOCKS5 Greeting: version 5, 1 auth method (no auth = 0x00)
             out.write(byteArrayOf(0x05, 0x01, 0x00))
             out.flush()
+
             val authResp = ByteArray(2)
             if (readExact(input, authResp) != 2 || authResp[0] != 0x05.toByte() || authResp[1] != 0x00.toByte()) {
+                closeQuietly(socket)
                 return null
             }
 
-            val hostBytes = host.toByteArray(StandardCharsets.US_ASCII)
+            // SOCKS5 CONNECT request with domain name (ATYP = 0x03)
             val req = ByteArray(4 + 1 + hostBytes.size + 2)
             req[0] = 0x05
             req[1] = 0x01
@@ -204,38 +203,29 @@ object LatencyChecker {
             req[3] = 0x03
             req[4] = hostBytes.size.toByte()
             System.arraycopy(hostBytes, 0, req, 5, hostBytes.size)
-            req[5 + hostBytes.size] = 0x00
-            req[6 + hostBytes.size] = 80
+            req[5 + hostBytes.size] = ((targetPort shr 8) and 0xFF).toByte()
+            req[6 + hostBytes.size] = (targetPort and 0xFF).toByte()
             out.write(req)
             out.flush()
 
             val header = ByteArray(4)
             if (readExact(input, header) != 4 || header[1] != 0x00.toByte()) {
+                closeQuietly(socket)
                 return null
             }
             when (header[3].toInt() and 0xFF) {
-                0x01 -> readExact(input, ByteArray(6))
-                0x04 -> readExact(input, ByteArray(18))
+                0x01 -> readExact(input, ByteArray(4 + 2))
+                0x04 -> readExact(input, ByteArray(16 + 2))
                 0x03 -> {
                     val lenByte = input.read()
                     if (lenByte > 0) readExact(input, ByteArray(lenByte + 2))
                 }
             }
 
-            val httpReq = "GET $path HTTP/1.1\r\nHost: $host\r\nUser-Agent: curl/8.0\r\nConnection: close\r\n\r\n"
-            out.write(httpReq.toByteArray(StandardCharsets.US_ASCII))
-            out.flush()
-
-            val responseText = input.bufferedReader(StandardCharsets.UTF_8).readText()
-            val body = responseText.substringAfter("\r\n\r\n", responseText)
-            parser(body)
+            Socks5Connection(socket, input, out)
         } catch (_: Exception) {
+            closeQuietly(socket)
             null
-        } finally {
-            try {
-                socket.close()
-            } catch (_: Exception) {
-            }
         }
     }
 
@@ -250,7 +240,7 @@ object LatencyChecker {
                 loc = line.substringAfter("loc=").trim()
             }
         }
-        return if (ip.isNotEmpty()) ExitIpInfo(ip = ip, countryCode = loc) else null
+        return if (ip.isNotEmpty() && looksLikeIp(ip)) ExitIpInfo(ip = ip, countryCode = loc) else null
     }
 
     fun parseIpApiLineResponse(body: String): ExitIpInfo? {
@@ -272,9 +262,14 @@ object LatencyChecker {
         return ExitIpInfo(ip = candidate, countryCode = "")
     }
 
-    private fun looksLikeIp(value: String): Boolean {
-        return value.matches(Regex("^(\\d{1,3}\\.){3}\\d{1,3}$")) ||
-            (value.contains(":") && value.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == ':' })
+    fun looksLikeIp(value: String): Boolean {
+        val parts = value.split('.')
+        if (parts.size == 4 && parts.all { p -> p.toIntOrNull()?.let { it in 0..255 } == true }) {
+            return true
+        }
+        return value.contains(":") &&
+            value.length >= 2 &&
+            value.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == ':' }
     }
 
     private fun readExact(input: BufferedInputStream, buffer: ByteArray): Int {
@@ -285,5 +280,12 @@ object LatencyChecker {
             offset += read
         }
         return offset
+    }
+
+    private fun closeQuietly(socket: Socket) {
+        try {
+            socket.close()
+        } catch (_: Exception) {
+        }
     }
 }

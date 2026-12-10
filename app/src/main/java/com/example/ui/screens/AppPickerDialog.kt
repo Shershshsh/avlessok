@@ -42,7 +42,7 @@ fun AppPickerDialog(
     onDismiss: () -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
-    var selectedFilter by remember { mutableStateOf("ALL") }
+    var selectedFilter by remember { mutableStateOf("USER") }
     val selectedPackages = remember { mutableStateListOf<String>() }
 
     val filteredApps = remember(apps, searchQuery, selectedFilter) {
@@ -51,6 +51,7 @@ fun AppPickerDialog(
                 app.name.contains(searchQuery, ignoreCase = true) ||
                 app.packageName.contains(searchQuery, ignoreCase = true)
             val matchesFilter = when (selectedFilter) {
+                "USER" -> !app.isSystemApp
                 "PROXY" -> app.currentAction == RoutingRule.ACTION_PROXY
                 else -> true
             }
@@ -106,14 +107,18 @@ fun AppPickerDialog(
 
                     IconButton(
                         onClick = onRefresh,
-                        modifier = Modifier.testTag("refresh_apps_button")
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("refresh_apps_button")
                     ) {
                         Icon(Icons.Default.Refresh, contentDescription = "Обновить список приложений")
                     }
 
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.testTag("close_app_picker_button")
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("close_app_picker_button")
                     ) {
                         Icon(Icons.Default.Close, contentDescription = "Закрыть")
                     }
@@ -152,8 +157,14 @@ fun AppPickerDialog(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    val userCount = apps.count { !it.isSystemApp }
                     val proxyCount = apps.count { it.currentAction == RoutingRule.ACTION_PROXY }
 
+                    FilterChip(
+                        selected = selectedFilter == "USER",
+                        onClick = { selectedFilter = "USER" },
+                        label = { Text("Пользовательские ($userCount)", fontSize = 12.sp) }
+                    )
                     FilterChip(
                         selected = selectedFilter == "ALL",
                         onClick = { selectedFilter = "ALL" },
@@ -196,7 +207,17 @@ fun AppPickerDialog(
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                     shape = RoundedCornerShape(6.dp)
                                 ) {
-                                    Text("Добавить в VPN", fontSize = 11.sp)
+                                    Text("В VPN", fontSize = 11.sp)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        onBatchSetRules(selectedPackages.toList(), RoutingRule.ACTION_DIRECT)
+                                        selectedPackages.clear()
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text("Обход", fontSize = 11.sp)
                                 }
                                 TextButton(
                                     onClick = { selectedPackages.clear() },
@@ -390,7 +411,7 @@ fun AppRowItem(
                         onClick = onRemoveRule,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.height(36.dp)
+                        modifier = Modifier.heightIn(min = 40.dp)
                     ) {
                         Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
@@ -401,7 +422,7 @@ fun AppRowItem(
                         onClick = onSetProxy,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.height(36.dp)
+                        modifier = Modifier.heightIn(min = 40.dp)
                     ) {
                         Text("В VPN", fontSize = 11.sp)
                     }
@@ -410,13 +431,13 @@ fun AppRowItem(
                 if (app.currentAction != null && app.currentAction != RoutingRule.ACTION_PROXY) {
                     IconButton(
                         onClick = onRemoveRule,
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.minimumInteractiveComponentSize()
                     ) {
                         Icon(
                             Icons.Default.Close,
                             contentDescription = "Удалить правило",
                             tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }

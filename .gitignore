@@ -16,3 +16,9 @@
 local.properties
 .env
 debug.keystore
+.build-outputs/
+sing-box-repo/
+public/
+app/src/main/jniLibs/**/*.so
+app/src/main/assets/geoip.dat
+app/src/main/assets/geosite.dat

@@ -6,12 +6,17 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.TrafficStats
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import com.example.BuildConfig
 import com.example.MainActivity
 import com.example.R
 import com.example.config.SingBoxConfigGenerator
@@ -20,6 +25,7 @@ import com.example.data.AppDatabase
 import com.example.data.RoutingRule
 import com.example.data.VlessProfile
 import com.example.log.VpnLogger
+import com.example.network.MtuDetector
 import com.example.network.TrafficFormatter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -59,6 +65,7 @@ class VlessVpnService : VpnService() {
         const val EXTRA_ROUTING_MODE = "EXTRA_ROUTING_MODE"
         const val EXTRA_DNS_LEAK = "EXTRA_DNS_LEAK"
         const val EXTRA_BLOCK_IPV6 = "EXTRA_BLOCK_IPV6"
+        const val EXTRA_MTU = "EXTRA_MTU"
 
         private const val LOCAL_PROXY_PORT = 20808
         private const val NOTIFICATION_ID = 48291
@@ -83,6 +90,8 @@ class VlessVpnService : VpnService() {
         val singBoxOutputLog = MutableStateFlow<List<String>>(emptyList())
         val singBoxVersion = MutableStateFlow("Неизвестно")
         val tunFd = MutableStateFlow(-1)
+        val activeMtu = MutableStateFlow(MtuDetector.DEFAULT_FALLBACK_MTU)
+        val activeMtuSummary = MutableStateFlow("Авто")
 
         // Real-time traffic & session telemetry
         val rxSpeedBytesPerSec = MutableStateFlow(0L)
@@ -91,8 +100,41 @@ class VlessVpnService : VpnService() {
         val sessionTxBytes = MutableStateFlow(0L)
         val connectedSinceMs = MutableStateFlow<Long?>(null)
 
+        private val ANSI_ESCAPE_REGEX = Regex("\u001B\\[[;\\d]*m")
+
         fun clearLastError() {
             _lastError.value = null
+        }
+
+        internal fun stripAnsiCodes(text: String): String {
+            return ANSI_ESCAPE_REGEX.replace(text, "").trim()
+        }
+
+        internal fun buildHevTunnelConfig(
+            socksPort: Int = LOCAL_PROXY_PORT,
+            blockIpv6: Boolean = true,
+            logFilePath: String? = null,
+            mtu: Int = MtuDetector.DEFAULT_FALLBACK_MTU
+        ): String {
+            val safeMtu = mtu.coerceIn(MtuDetector.MIN_MTU, MtuDetector.MAX_MTU)
+            return buildString {
+                appendLine("misc:")
+                appendLine("  task-stack-size: 86016")
+                appendLine("  log-level: 'error'")
+                if (!logFilePath.isNullOrBlank()) {
+                    appendLine("  log-file: '$logFilePath'")
+                }
+                appendLine("tunnel:")
+                appendLine("  mtu: $safeMtu")
+                appendLine("  ipv4: '172.19.0.1'")
+                if (blockIpv6) {
+                    appendLine("  ipv6: 'fd00:1::1'")
+                }
+                appendLine("socks5:")
+                appendLine("  address: '127.0.0.1'")
+                appendLine("  port: $socksPort")
+                append("  udp: 'udp'")
+            }
         }
     }
 
@@ -102,7 +144,9 @@ class VlessVpnService : VpnService() {
     private var vpnInterface: ParcelFileDescriptor? = null
     private var coreProcess: Process? = null
     private var logReaderJob: Job? = null
+    private var hevLogReaderJob: Job? = null
     private var trafficMonitorJob: Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     @Volatile
     private var isIntentionalStop = false
@@ -118,6 +162,7 @@ class VlessVpnService : VpnService() {
             val routingMode = intent.getStringExtra(EXTRA_ROUTING_MODE) ?: "RULE"
             val dnsLeak = intent.getBooleanExtra(EXTRA_DNS_LEAK, true)
             val blockIpv6 = intent.getBooleanExtra(EXTRA_BLOCK_IPV6, true)
+            val configuredMtu = intent.getIntExtra(EXTRA_MTU, MtuDetector.AUTO_MTU)
 
             when (intent.action) {
                 ACTION_START -> {
@@ -126,7 +171,7 @@ class VlessVpnService : VpnService() {
                     startForeground(NOTIFICATION_ID, buildNotification("Подключение к серверу..."))
                     serviceScope.launch {
                         serviceMutex.withLock {
-                            startVpnInternal(profileId, routingMode, dnsLeak, blockIpv6)
+                            startVpnInternal(profileId, routingMode, dnsLeak, blockIpv6, configuredMtu)
                         }
                     }
                 }
@@ -139,7 +184,7 @@ class VlessVpnService : VpnService() {
                             VpnLogger.log("Автоматический перезапуск VPN с обновленными параметрами...")
                             stopVpnInternal(stopServiceAfter = false)
                             delay(250)
-                            startVpnInternal(profileId, routingMode, dnsLeak, blockIpv6)
+                            startVpnInternal(profileId, routingMode, dnsLeak, blockIpv6, configuredMtu)
                         }
                     }
                 }
@@ -159,7 +204,8 @@ class VlessVpnService : VpnService() {
         profileId: Long,
         routingMode: String,
         dnsLeak: Boolean,
-        blockIpv6: Boolean
+        blockIpv6: Boolean,
+        configuredMtu: Int
     ) {
         if (_vpnState.value != ConnectionStatus.DISCONNECTED) {
             VpnLogger.log("VPN уже активен или меняет состояние: ${_vpnState.value}")
@@ -170,7 +216,11 @@ class VlessVpnService : VpnService() {
         _lastError.value = null
         _vpnState.value = ConnectionStatus.CONNECTING
         VlessTileService.requestTileUpdate(applicationContext)
-        VpnLogger.log("Запуск VPN-подключения (режим: $routingMode, DNS-защита: $dnsLeak, блок IPv6: $blockIpv6)...")
+
+        val mtuResult = MtuDetector.detect(applicationContext, configuredMtu)
+        activeMtu.value = mtuResult.mtu
+        activeMtuSummary.value = mtuResult.formatSummary()
+        VpnLogger.log("Запуск VPN-подключения (режим: $routingMode, DNS-защита: $dnsLeak, блок IPv6: $blockIpv6, MTU: ${mtuResult.formatSummary()})...")
         updateNotification("Подключение к серверу...")
 
         try {
@@ -190,9 +240,9 @@ class VlessVpnService : VpnService() {
             }
 
             _activeProfile.value = profile
-            val useXray = profile.type == "xhttp" || profile.type == "splithttp"
+            val useXray = profile.usesXrayCore
             val coreName = if (useXray) "Xray-core" else "sing-box"
-            VpnLogger.log("Активный профиль: ${profile.name} (${profile.type.uppercase()} -> ядро $coreName)")
+            VpnLogger.log("Активный профиль: ${profile.name} (${profile.protocolBadge} -> ядро $coreName)")
 
             // 1. Resolve Server Address IP in Background
             var serverIp = ""
@@ -208,8 +258,30 @@ class VlessVpnService : VpnService() {
                 VpnLogger.log("Предупреждение: не удалось разрешить IP сервера: ${e.message}")
             }
 
-            // 2. Fetch all database routing rules
+            // 2. Fetch all database routing rules & resolve which Per-App PROXY targets are actually installed
             val rules = db.routingRuleDao().getAllRules()
+            val isRuleMode = routingMode.equals("RULE", ignoreCase = true)
+            val installedProxyApps = if (isRuleMode) {
+                rules.filter {
+                    it.type == RoutingRule.TYPE_PROCESS &&
+                        it.action == RoutingRule.ACTION_PROXY &&
+                        !it.value.equals(packageName, ignoreCase = true) &&
+                        isPackageInstalled(it.value)
+                }
+            } else {
+                emptyList()
+            }
+            val missingProxyAppsCount = if (isRuleMode) {
+                rules.count {
+                    it.type == RoutingRule.TYPE_PROCESS &&
+                        it.action == RoutingRule.ACTION_PROXY &&
+                        !it.value.equals(packageName, ignoreCase = true)
+                } - installedProxyApps.size
+            } else 0
+            if (missingProxyAppsCount > 0) {
+                VpnLogger.log("Пропущено неустановленных приложений в правилах VPN: $missingProxyAppsCount.")
+            }
+            val effectivePerAppProxy = isRuleMode && installedProxyApps.isNotEmpty()
 
             // 3. Prepare assets & generate core JSON config
             val xrayAssetDir = if (useXray) prepareXrayGeoAssets() else null
@@ -225,7 +297,8 @@ class VlessVpnService : VpnService() {
                     dnsLeakProtection = dnsLeak,
                     blockIpv6 = blockIpv6,
                     serverIp = serverIp,
-                    hasGeoAssets = hasGeoAssets
+                    hasGeoAssets = hasGeoAssets,
+                    effectivePerAppProxy = effectivePerAppProxy
                 )
             } else {
                 SingBoxConfigGenerator.generate(
@@ -234,7 +307,8 @@ class VlessVpnService : VpnService() {
                     rules = rules,
                     dnsLeakProtection = dnsLeak,
                     blockIpv6 = blockIpv6,
-                    serverIp = serverIp
+                    serverIp = serverIp,
+                    effectivePerAppProxy = effectivePerAppProxy
                 )
             }
             lastGeneratedConfig.value = configJson
@@ -248,7 +322,13 @@ class VlessVpnService : VpnService() {
             // 4. Locate and launch core binary (libxray.so for xhttp/splithttp, libsing-box.so otherwise)
             val binaryFile = extractCoreBinary(useXray)
             if (binaryFile == null || !binaryFile.exists()) {
-                val msg = "Не найден исполняемый файл ядра $coreName для архитектуры устройства."
+                val abis = Build.SUPPORTED_ABIS.joinToString(", ")
+                val abiHint = if (useXray) {
+                    " Для XHTTP (Xray-core) поддерживаются arm64-v8a и x86_64; для TCP/WS/gRPC/HTTPUpgrade используется sing-box."
+                } else {
+                    ""
+                }
+                val msg = "Не найден исполняемый файл ядра $coreName для архитектуры устройства ($abis).$abiHint"
                 VpnLogger.log("ОШИБКА: $msg")
                 _lastError.value = msg
                 stopVpnInternal(stopServiceAfter = true)
@@ -288,7 +368,15 @@ class VlessVpnService : VpnService() {
             }
 
             // 5. Establish the Android VPN TUN interface
-            establishTun(profile, serverIp, routingMode, rules, blockIpv6)
+            establishTun(
+                profile = profile,
+                serverIp = serverIp,
+                routingMode = routingMode,
+                rules = rules,
+                installedProxyApps = installedProxyApps,
+                blockIpv6 = blockIpv6,
+                mtu = mtuResult.mtu
+            )
 
             val pfd = vpnInterface
             if (pfd == null) {
@@ -300,27 +388,28 @@ class VlessVpnService : VpnService() {
             }
             val fdNum = pfd.fd
             tunFd.value = fdNum
-            VpnLogger.log("TUN-интерфейс поднят (FD=$fdNum)")
+            VpnLogger.log("TUN-интерфейс поднят (FD=$fdNum, MTU=${mtuResult.mtu})")
 
             // 6. Launch tun2socks (HevTunnel)
             val hevConfigFile = File(filesDir, "hev_tunnel.yml")
-            val hevConfigContent = """
-                misc:
-                  task-stack-size: 24576
-                tunnel:
-                  mtu: 1500
-                  ipv4: '172.19.0.1'
-                socks5:
-                  address: '127.0.0.1'
-                  port: $LOCAL_PROXY_PORT
-                  udp: 'udp'
-            """.trimIndent()
+            val hevLogFile = File(filesDir, "hev_tunnel.log")
+            try {
+                if (hevLogFile.exists()) hevLogFile.writeText("")
+            } catch (_: Exception) {
+            }
+            val hevConfigContent = buildHevTunnelConfig(
+                socksPort = LOCAL_PROXY_PORT,
+                blockIpv6 = blockIpv6,
+                logFilePath = hevLogFile.absolutePath,
+                mtu = mtuResult.mtu
+            )
             hevConfigFile.writeText(hevConfigContent)
-            VpnLogger.log("Запуск моста tun2socks (FD $fdNum -> 127.0.0.1:$LOCAL_PROXY_PORT)...")
+            VpnLogger.log("Запуск моста tun2socks (FD $fdNum -> 127.0.0.1:$LOCAL_PROXY_PORT, MTU ${mtuResult.mtu})...")
 
             try {
                 org.amnezia.awg.hevtunnel.TProxyService.TProxyStartService(hevConfigFile.absolutePath, fdNum)
                 VpnLogger.log("Мост tun2socks успешно запущен.")
+                startHevLogMonitor(hevLogFile)
             } catch (e: Throwable) {
                 val msg = "Ошибка запуска tun2socks: ${e.message}"
                 VpnLogger.log("ОШИБКА: $msg")
@@ -336,6 +425,7 @@ class VlessVpnService : VpnService() {
             VpnLogger.log("VPN-туннель активен ($coreName)! Режим: $modeLabel.")
             updateNotification("Подключено • ${profile.name} ($modeLabel)")
             startTrafficMonitor(profile.name, modeLabel)
+            registerNetworkMonitor(configuredMtu)
 
         } catch (e: Exception) {
             val msg = "Сбой подключения: ${e.message ?: "неизвестная ошибка"}"
@@ -345,24 +435,58 @@ class VlessVpnService : VpnService() {
         }
     }
 
+    private fun isPackageInstalled(pkg: String): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                packageManager.getApplicationInfo(pkg, PackageManager.ApplicationInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getApplicationInfo(pkg, 0)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun prepareXrayGeoAssets(): File? {
         return try {
             val targetDir = File(filesDir, "xray_assets")
             if (!targetDir.exists()) targetDir.mkdirs()
+
+            val apkStamp = try {
+                val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    packageManager.getPackageInfo(packageName, 0)
+                }
+                "${BuildConfig.VERSION_CODE}:${pkgInfo.lastUpdateTime}"
+            } catch (_: Exception) {
+                "${BuildConfig.VERSION_CODE}"
+            }
+            val stampFile = File(targetDir, ".asset_stamp")
+            val isStampFresh = stampFile.exists() && stampFile.readText().trim() == apkStamp
+
             val assetNames = listOf("geoip.dat", "geosite.dat")
+            var extractedAny = false
             for (name in assetNames) {
                 val outFile = File(targetDir, name)
-                if (!outFile.exists() || outFile.length() == 0L) {
+                if (!isStampFresh || !outFile.exists() || outFile.length() == 0L) {
                     try {
                         assets.open(name).use { input ->
                             FileOutputStream(outFile).use { output ->
                                 input.copyTo(output)
                             }
                         }
+                        extractedAny = true
                     } catch (e: Exception) {
                         Log.w(TAG, "Asset $name not found in APK assets: ${e.message}")
                     }
                 }
+            }
+            if (!isStampFresh && extractedAny) {
+                stampFile.writeText(apkStamp)
             }
             targetDir
         } catch (e: Exception) {
@@ -384,7 +508,7 @@ class VlessVpnService : VpnService() {
                 delay(100)
             }
         }
-        return proc.isAlive
+        return false
     }
 
     private fun establishTun(
@@ -392,15 +516,21 @@ class VlessVpnService : VpnService() {
         serverIp: String,
         routingMode: String,
         rules: List<RoutingRule>,
-        blockIpv6: Boolean
+        installedProxyApps: List<RoutingRule>,
+        blockIpv6: Boolean,
+        mtu: Int
     ) {
+        val safeMtu = mtu.coerceIn(MtuDetector.MIN_MTU, MtuDetector.MAX_MTU)
         val builder = Builder()
             .setSession(profile.name)
-            .setMtu(1500)
+            .setMtu(safeMtu)
             .addAddress("172.19.0.1", 30)
             .addDnsServer("8.8.8.8")
             .addDnsServer("1.1.1.1")
             .addRoute("0.0.0.0", 0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            builder.setMetered(false)
+        }
 
         if (blockIpv6) {
             try {
@@ -413,13 +543,13 @@ class VlessVpnService : VpnService() {
         }
 
         val isRuleMode = routingMode.equals("RULE", ignoreCase = true)
-        val appRules = if (isRuleMode) rules.filter { it.type == RoutingRule.TYPE_PROCESS } else emptyList()
-        val proxyAppRules = appRules.filter { it.action == RoutingRule.ACTION_PROXY }
-        val directAppRules = appRules.filter { it.action == RoutingRule.ACTION_DIRECT }
+        val directAppRules = if (isRuleMode) {
+            rules.filter { it.type == RoutingRule.TYPE_PROCESS && it.action == RoutingRule.ACTION_DIRECT }
+        } else emptyList()
 
-        if (isRuleMode && proxyAppRules.isNotEmpty()) {
-            var allowedCount = 0
-            for (rule in proxyAppRules) {
+        var allowedCount = 0
+        if (isRuleMode && installedProxyApps.isNotEmpty()) {
+            for (rule in installedProxyApps) {
                 if (rule.value.equals(packageName, ignoreCase = true)) continue
                 try {
                     builder.addAllowedApplication(rule.value)
@@ -429,8 +559,13 @@ class VlessVpnService : VpnService() {
                     VpnLogger.log("Предупреждение: не удалось добавить '${rule.value}' в VPN: ${e.message}")
                 }
             }
-            VpnLogger.log("Режим белого списка приложений: $allowedCount прил. в VPN, остальные в обход.")
-        } else {
+            if (allowedCount > 0) {
+                VpnLogger.log("Режим белого списка приложений: $allowedCount прил. в VPN, остальные в обход.")
+            }
+        }
+
+        // Always exclude our own package when not in an active allowlist to prevent a TUN self-loop
+        if (allowedCount == 0) {
             try {
                 builder.addDisallowedApplication(packageName)
             } catch (e: Exception) {
@@ -560,12 +695,12 @@ class VlessVpnService : VpnService() {
                     proc.inputStream.bufferedReader().use { reader ->
                         var line: String?
                         while (reader.readLine().also { line = it } != null) {
-                            val cleanLine = line?.trim() ?: ""
+                            val cleanLine = stripAnsiCodes(line ?: "")
                             if (cleanLine.isNotEmpty()) {
                                 VpnLogger.log("[Core] $cleanLine")
                                 singBoxLastOutput.value = cleanLine
                                 singBoxOutputLog.update { current ->
-                                    (current + cleanLine).takeLast(50)
+                                    (current + cleanLine).takeLast(80)
                                 }
                             }
                         }
@@ -612,6 +747,7 @@ class VlessVpnService : VpnService() {
 
         trafficMonitorJob?.cancel()
         trafficMonitorJob = null
+        unregisterNetworkMonitor()
         rxSpeedBytesPerSec.value = 0L
         txSpeedBytesPerSec.value = 0L
         sessionRxBytes.value = 0L
@@ -620,6 +756,8 @@ class VlessVpnService : VpnService() {
 
         logReaderJob?.cancel()
         logReaderJob = null
+        hevLogReaderJob?.cancel()
+        hevLogReaderJob = null
 
         try {
             org.amnezia.awg.hevtunnel.TProxyService.TProxyStopService()
@@ -628,12 +766,7 @@ class VlessVpnService : VpnService() {
             Log.d(TAG, "Stop TProxyService: ${e.message}")
         }
 
-        try {
-            coreProcess?.destroy()
-            coreProcess = null
-        } catch (e: Exception) {
-            Log.w(TAG, "Error destroying core process: ${e.message}")
-        }
+        destroyCoreProcessSafely()
 
         try {
             vpnInterface?.close()
@@ -723,8 +856,11 @@ class VlessVpnService : VpnService() {
 
     override fun onDestroy() {
         isIntentionalStop = true
+        unregisterNetworkMonitor()
         trafficMonitorJob?.cancel()
         trafficMonitorJob = null
+        hevLogReaderJob?.cancel()
+        hevLogReaderJob = null
         rxSpeedBytesPerSec.value = 0L
         txSpeedBytesPerSec.value = 0L
         sessionRxBytes.value = 0L
@@ -734,11 +870,7 @@ class VlessVpnService : VpnService() {
             org.amnezia.awg.hevtunnel.TProxyService.TProxyStopService()
         } catch (_: Throwable) {
         }
-        try {
-            coreProcess?.destroy()
-            coreProcess = null
-        } catch (_: Exception) {
-        }
+        destroyCoreProcessSafely()
         try {
             vpnInterface?.close()
             vpnInterface = null
@@ -794,6 +926,83 @@ class VlessVpnService : VpnService() {
             )
             .setOngoing(true)
             .build()
+    }
+
+    private fun destroyCoreProcessSafely() {
+        val proc = coreProcess ?: return
+        coreProcess = null
+        try {
+            proc.destroy()
+            val exited = proc.waitFor(350, java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (!exited && proc.isAlive) {
+                proc.destroyForcibly()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Error destroying core process: ${e.message}")
+            try {
+                if (proc.isAlive) proc.destroyForcibly()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    private fun startHevLogMonitor(logFile: File) {
+        hevLogReaderJob?.cancel()
+        hevLogReaderJob = serviceScope.launch {
+            var reportedLines = 0
+            while (_vpnState.value == ConnectionStatus.CONNECTED || _vpnState.value == ConnectionStatus.CONNECTING) {
+                try {
+                    if (logFile.exists()) {
+                        val lines = logFile.readLines().map { it.trim() }.filter { it.isNotEmpty() }
+                        if (lines.size > reportedLines) {
+                            val newLines = lines.subList(reportedLines, lines.size)
+                            for (line in newLines) {
+                                val entry = "[HevTunnel] $line"
+                                VpnLogger.log(entry)
+                                singBoxOutputLog.update { current ->
+                                    (current + entry).takeLast(80)
+                                }
+                            }
+                            reportedLines = lines.size
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+                delay(1500L)
+            }
+        }
+    }
+
+    private fun registerNetworkMonitor(configuredMtu: Int) {
+        unregisterNetworkMonitor()
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                if (networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
+                val detected = MtuDetector.detect(applicationContext, configuredMtu)
+                if (configuredMtu == MtuDetector.AUTO_MTU && detected.mtu != activeMtu.value) {
+                    VpnLogger.log(
+                        "Смена сети (${detected.transportLabel}): рекомендуемый MTU ${detected.mtu} (текущий TUN: ${activeMtu.value})."
+                    )
+                }
+            }
+        }
+        try {
+            cm.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        } catch (e: Exception) {
+            Log.d(TAG, "Unable to register network monitor: ${e.message}")
+        }
+    }
+
+    private fun unregisterNetworkMonitor() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {
+        }
     }
 
     private fun updateNotification(text: String) {

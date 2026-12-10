@@ -6,6 +6,10 @@ class VlessProfileRepository(private val profileDao: ProfileDao) {
     val allProfiles: Flow<List<VlessProfile>> = profileDao.getAllProfilesFlow()
     val selectedProfile: Flow<VlessProfile?> = profileDao.getSelectedProfileFlow()
 
+    suspend fun getAllProfiles(): List<VlessProfile> {
+        return profileDao.getAllProfiles()
+    }
+
     suspend fun getProfileById(id: Long): VlessProfile? {
         return profileDao.getProfileById(id)
     }
@@ -28,5 +32,13 @@ class VlessProfileRepository(private val profileDao: ProfileDao) {
 
     suspend fun selectProfile(id: Long) {
         profileDao.selectProfile(id)
+    }
+
+    suspend fun replaceSubscriptionProfiles(subscriptionId: Long, profiles: List<VlessProfile>): Long? {
+        return profileDao.replaceSubscriptionProfiles(subscriptionId, profiles)
+    }
+
+    suspend fun deleteBySubscriptionId(subscriptionId: Long) {
+        profileDao.deleteProfilesBySubscriptionId(subscriptionId)
     }
 }

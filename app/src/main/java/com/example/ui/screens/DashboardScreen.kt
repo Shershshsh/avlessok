@@ -3,7 +3,6 @@ package com.example.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -18,19 +17,20 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.RoutingRule
+import com.example.ui.theme.MonoFontFamily
 import com.example.ui.viewmodel.VpnViewModel
 import com.example.vpn.VlessVpnService
 
@@ -38,6 +38,9 @@ import com.example.vpn.VlessVpnService
 fun DashboardScreen(
     viewModel: VpnViewModel,
     onNavigateToProfiles: () -> Unit,
+    onNavigateToRules: (() -> Unit)? = null,
+    onToggleConnection: (() -> Unit)? = null,
+    onShowMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -69,9 +72,10 @@ fun DashboardScreen(
     val tunFd by viewModel.tunFd.collectAsStateWithLifecycle()
     val singBoxOutputLog by viewModel.singBoxOutputLog.collectAsStateWithLifecycle()
     val singBoxVersion by viewModel.singBoxVersion.collectAsStateWithLifecycle()
+    val activeMtuSummary by viewModel.activeMtuSummary.collectAsStateWithLifecycle()
 
     var isDropdownExpanded by remember { mutableStateOf(false) }
-    var isDebugExpanded by remember { mutableStateOf(false) }
+    var isDebugExpanded by rememberSaveable { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -79,7 +83,7 @@ fun DashboardScreen(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 1. Top Read-Only Status Header (no thumb stretching needed)
+        // 1. Top Status Header
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
@@ -177,7 +181,7 @@ fun DashboardScreen(
             )
         }
 
-        // 3. Real-time Logs & Expandable Core Diagnostics (Upper/Middle Flexible Area)
+        // 3. Real-time Logs & Expandable Core Diagnostics
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -209,7 +213,7 @@ fun DashboardScreen(
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFF8B949E),
-                            fontFamily = FontFamily.Monospace
+                            fontFamily = MonoFontFamily
                         )
                     }
 
@@ -218,7 +222,7 @@ fun DashboardScreen(
                             onClick = { isDebugExpanded = !isDebugExpanded },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                             modifier = Modifier
-                                .height(28.dp)
+                                .heightIn(min = 36.dp)
                                 .testTag("diagnostics_toggle")
                         ) {
                             Text(
@@ -231,7 +235,7 @@ fun DashboardScreen(
                         IconButton(
                             onClick = { viewModel.clearLogs() },
                             modifier = Modifier
-                                .size(28.dp)
+                                .minimumInteractiveComponentSize()
                                 .testTag("clear_logs_button")
                         ) {
                             Icon(
@@ -258,19 +262,19 @@ fun DashboardScreen(
                             "Версия ядра: $singBoxVersion",
                             fontSize = 10.sp,
                             color = Color(0xFFC9D1D9),
-                            fontFamily = FontFamily.Monospace
+                            fontFamily = MonoFontFamily
                         )
                         Text(
-                            "PID: ${if (singBoxPid > 0) "$singBoxPid" else "Нет"} • TUN FD: ${if (tunFd > 0) "$tunFd" else "Закрыт"}",
+                            "PID: ${if (singBoxPid > 0) "$singBoxPid" else "Нет"} • TUN FD: ${if (tunFd > 0) "$tunFd" else "Закрыт"} • MTU: $activeMtuSummary",
                             fontSize = 10.sp,
                             color = Color(0xFFC9D1D9),
-                            fontFamily = FontFamily.Monospace
+                            fontFamily = MonoFontFamily
                         )
                         Text(
                             "Последний вывод: ${singBoxLastOutput.ifEmpty { "Нет" }}",
                             fontSize = 10.sp,
                             color = Color(0xFF8B949E),
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = MonoFontFamily,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -284,23 +288,25 @@ fun DashboardScreen(
                                     val debugText = """
                                         === ДИАГНОСТИКА VLESSOK ===
                                         Версия ядра: $singBoxVersion
+                                        Режим: $routingMode (правил: ${routingRules.size})
                                         PID: ${if (singBoxPid > 0) "$singBoxPid" else "Не запущен"}
                                         TUN fd: ${if (tunFd > 0) "$tunFd" else "Закрыт"}
+                                        MTU: $activeMtuSummary
                                         Задержка: ${latencyMs?.let { "$it мс" } ?: "н/д"}
                                         
                                         === КОНФИГУРАЦИЯ ===
                                         ${lastGeneratedConfig.ifEmpty { "Нет конфигурации" }}
                                         
-                                        === ПОСЛЕДНИЕ 50 СТРОК ЯДРА ===
+                                        === ПОСЛЕДНИЕ СТРОКИ ЯДРА И TUN2SOCKS ===
                                         ${logLines.ifEmpty { "Нет записей" }}
                                     """.trimIndent()
                                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     clipboard.setPrimaryClip(ClipData.newPlainText("vlessok_debug", debugText))
-                                    Toast.makeText(context, "Отладочная информация скопирована", Toast.LENGTH_SHORT).show()
+                                    onShowMessage("Отладочная информация скопирована")
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(34.dp)
+                                    .heightIn(min = 40.dp)
                                     .testTag("copy_debug_button"),
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                             ) {
@@ -334,10 +340,10 @@ fun DashboardScreen(
                     if (logs.isEmpty()) {
                         item {
                             Text(
-                                text = "Туннель отключён. Нажмите «ПОДКЛЮЧИТЬ» ниже или добавьте профиль VLESS.",
+                                text = "Туннель отключён. Нажмите «ПОДКЛЮЧИТЬ» ниже или добавьте профиль VLESS / Hysteria 2.",
                                 color = Color(0xFF8B949E),
                                 fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace
+                                fontFamily = MonoFontFamily
                             )
                         }
                     } else {
@@ -349,7 +355,7 @@ fun DashboardScreen(
                                 text = logLine,
                                 color = if (isError) Color(0xFFF85149) else Color(0xFFC9D1D9),
                                 fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = MonoFontFamily,
                                 modifier = Modifier.padding(vertical = 1.dp)
                             )
                         }
@@ -358,15 +364,48 @@ fun DashboardScreen(
             }
         }
 
-        // Subtle hint when RULE mode has no PROXY rules
+        // Actionable hint when RULE mode has no PROXY rules
         val hasProxyRules = routingRules.any { it.action == RoutingRule.ACTION_PROXY }
         if (routingMode == "RULE" && !hasProxyRules) {
-            Text(
-                text = "Подсказка: в режиме RULE пока не выбраны приложения или домены для VPN — трафик идёт напрямую.",
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.fillMaxWidth()
-            )
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("empty_rule_mode_hint"),
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.38f)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "В режиме RULE не выбраны правила VPN — весь трафик идёт напрямую.",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f).padding(end = 6.dp)
+                    )
+                    if (onNavigateToRules != null) {
+                        TextButton(
+                            onClick = onNavigateToRules,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.heightIn(min = 36.dp)
+                        ) {
+                            Text("Правила", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        TextButton(
+                            onClick = { viewModel.setRoutingMode("GLOBAL") },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.heightIn(min = 36.dp)
+                        ) {
+                            Text("GLOBAL", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
         }
 
         // 4. Lower Thumb Zone: Ping + Protocol Chips
@@ -390,10 +429,10 @@ fun DashboardScreen(
                     .testTag("latency_chip")
             )
             val currentProf = activeProfile ?: selectedProfile
-            val transportStr = if (currentProf != null) {
-                "${currentProf.type.uppercase()} / ${currentProf.security.uppercase()}"
-            } else {
-                "VLESS"
+            val transportStr = when {
+                currentProf == null -> "VLESS / HY2"
+                currentProf.isHysteria2 -> "HY2 / QUIC"
+                else -> "${currentProf.type.uppercase()} / ${currentProf.security.uppercase()}"
             }
             InfoChip(
                 label = "Протокол",
@@ -408,7 +447,13 @@ fun DashboardScreen(
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { isDropdownExpanded = true }
+                    .clickable {
+                        if (allProfiles.isEmpty()) {
+                            onNavigateToProfiles()
+                        } else {
+                            isDropdownExpanded = true
+                        }
+                    }
                     .testTag("profile_selector_card"),
                 shape = RoundedCornerShape(12.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -450,52 +495,42 @@ fun DashboardScreen(
                 onDismissRequest = { isDropdownExpanded = false },
                 modifier = Modifier.fillMaxWidth(0.9f)
             ) {
-                if (allProfiles.isEmpty()) {
+                allProfiles.forEach { profile ->
+                    val isCurrent = profile.id == selectedProfile?.id
                     DropdownMenuItem(
-                        text = { Text("Нет доступных профилей. Перейти к импорту") },
+                        text = {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = profile.name,
+                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${profile.server}:${profile.port} • ${profile.protocolBadge} • ${profile.coreEngineLabel}",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (isCurrent) {
+                                    Icon(
+                                        Icons.Default.Check,
+                                        contentDescription = "Выбран",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        },
                         onClick = {
                             isDropdownExpanded = false
-                            onNavigateToProfiles()
+                            viewModel.selectProfile(profile.id)
                         }
                     )
-                } else {
-                    allProfiles.forEach { profile ->
-                        val isCurrent = profile.id == selectedProfile?.id
-                        DropdownMenuItem(
-                            text = {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = profile.name,
-                                            fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "${profile.server}:${profile.port} • ${profile.type.uppercase()}",
-                                            fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    if (isCurrent) {
-                                        Icon(
-                                            Icons.Default.Check,
-                                            contentDescription = "Выбран",
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                }
-                            },
-                            onClick = {
-                                isDropdownExpanded = false
-                                viewModel.selectProfile(profile.id)
-                            }
-                        )
-                    }
                 }
             }
         }
@@ -505,7 +540,9 @@ fun DashboardScreen(
             vpnState = vpnState,
             routingMode = routingMode,
             onSetMode = { viewModel.setRoutingMode(it) },
-            onToggleConnection = { viewModel.toggleVpnConnection(context) }
+            onToggleConnection = {
+                onToggleConnection?.invoke() ?: viewModel.toggleVpnConnection(context)
+            }
         )
     }
 }

@@ -10,8 +10,8 @@ data class VlessProfile(
     val name: String,
     val server: String,
     val port: Int,
-    val uuidEncrypted: String,
-    val type: String, // "tcp", "splithttp", "xhttp", "grpc", "ws", "httpupgrade"
+    val uuidEncrypted: String, // VLESS UUID or Hysteria 2 auth password (AES-GCM encrypted)
+    val type: String, // VLESS: "tcp", "splithttp", "xhttp", "grpc", "ws", "httpupgrade"; HY2: "quic"
     val security: String, // "reality", "tls", "none"
     val sni: String = "",
     val pbkEncrypted: String = "",
@@ -24,15 +24,45 @@ data class VlessProfile(
     val flow: String = "",
     val alpn: String = "",
     val allowInsecure: Boolean = false,
-    val xhttpMode: String = "auto"
+    val xhttpMode: String = "auto",
+    val spiderX: String = "/",
+    val extra: String = "",
+    val protocol: String = PROTOCOL_VLESS,
+    val subscriptionId: Long? = null,
+    val obfsType: String = "",
+    val obfsPasswordEncrypted: String = "",
+    val upMbps: Int = 0,
+    val downMbps: Int = 0,
+    val mport: String = ""
 ) {
     val uuid: String
         get() = KeystoreManager.decrypt(uuidEncrypted)
 
+    val password: String
+        get() = uuid
+
     val pbk: String
         get() = KeystoreManager.decrypt(pbkEncrypted)
 
+    val obfsPassword: String
+        get() = KeystoreManager.decrypt(obfsPasswordEncrypted)
+
+    val isHysteria2: Boolean
+        get() = protocol.equals(PROTOCOL_HYSTERIA2, ignoreCase = true)
+
+    val usesXrayCore: Boolean
+        get() = !isHysteria2 && (type == "xhttp" || type == "splithttp")
+
+    val protocolBadge: String
+        get() = if (isHysteria2) "HY2" else type.uppercase()
+
+    val coreEngineLabel: String
+        get() = if (usesXrayCore) "Xray" else "sing-box"
+
     companion object {
+        const val PROTOCOL_VLESS = "vless"
+        const val PROTOCOL_HYSTERIA2 = "hysteria2"
+
         fun createSecure(
             name: String,
             server: String,
@@ -51,15 +81,29 @@ data class VlessProfile(
             flow: String = "",
             alpn: String = "",
             allowInsecure: Boolean = false,
-            xhttpMode: String = "auto"
+            xhttpMode: String = "auto",
+            spiderX: String = "/",
+            extra: String = "",
+            protocol: String = PROTOCOL_VLESS,
+            subscriptionId: Long? = null,
+            obfsType: String = "",
+            obfsPasswordStr: String = "",
+            upMbps: Int = 0,
+            downMbps: Int = 0,
+            mport: String = ""
         ): VlessProfile {
+            val normalizedProtocol = if (protocol.equals(PROTOCOL_HYSTERIA2, ignoreCase = true)) {
+                PROTOCOL_HYSTERIA2
+            } else {
+                PROTOCOL_VLESS
+            }
             return VlessProfile(
                 name = name,
                 server = server,
                 port = port,
                 uuidEncrypted = KeystoreManager.encrypt(uuidStr),
-                type = type.lowercase(),
-                security = security.lowercase(),
+                type = if (normalizedProtocol == PROTOCOL_HYSTERIA2) "quic" else type.lowercase(),
+                security = if (normalizedProtocol == PROTOCOL_HYSTERIA2) "tls" else security.lowercase(),
                 sni = sni,
                 pbkEncrypted = if (pbkStr.isNotEmpty()) KeystoreManager.encrypt(pbkStr) else "",
                 sid = sid,
@@ -71,7 +115,16 @@ data class VlessProfile(
                 flow = flow,
                 alpn = alpn,
                 allowInsecure = allowInsecure,
-                xhttpMode = xhttpMode.ifEmpty { "auto" }
+                xhttpMode = xhttpMode.ifEmpty { "auto" },
+                spiderX = spiderX.ifEmpty { "/" },
+                extra = extra,
+                protocol = normalizedProtocol,
+                subscriptionId = subscriptionId,
+                obfsType = obfsType.lowercase().trim(),
+                obfsPasswordEncrypted = if (obfsPasswordStr.isNotEmpty()) KeystoreManager.encrypt(obfsPasswordStr) else "",
+                upMbps = upMbps.coerceAtLeast(0),
+                downMbps = downMbps.coerceAtLeast(0),
+                mport = mport.trim()
             )
         }
     }

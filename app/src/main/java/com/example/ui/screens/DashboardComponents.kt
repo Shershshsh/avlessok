@@ -11,7 +11,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -30,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.network.LatencyChecker
 import com.example.network.TrafficFormatter
+import com.example.ui.theme.MonoFontFamily
 import com.example.vpn.VlessVpnService
 import kotlinx.coroutines.delay
 
@@ -87,6 +87,7 @@ fun LiveTelemetryCard(
                     Text(
                         text = TrafficFormatter.formatSpeed(rxSpeedBytesPerSec),
                         fontSize = 12.sp,
+                        fontFamily = MonoFontFamily,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -104,6 +105,7 @@ fun LiveTelemetryCard(
                     Text(
                         text = TrafficFormatter.formatSpeed(txSpeedBytesPerSec),
                         fontSize = 12.sp,
+                        fontFamily = MonoFontFamily,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -122,6 +124,7 @@ fun LiveTelemetryCard(
                     Text(
                         text = TrafficFormatter.formatDuration(elapsed),
                         fontSize = 12.sp,
+                        fontFamily = MonoFontFamily,
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -138,6 +141,7 @@ fun LiveTelemetryCard(
                 Text(
                     text = "Трафик: ${TrafficFormatter.formatBytes(sessionRxBytes + sessionTxBytes)}",
                     fontSize = 11.sp,
+                    fontFamily = MonoFontFamily,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
@@ -146,10 +150,12 @@ fun LiveTelemetryCard(
                     enabled = !isCheckingIp,
                     shape = RoundedCornerShape(8.dp),
                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                    modifier = Modifier.testTag("exit_ip_button")
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("exit_ip_button")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
@@ -177,6 +183,7 @@ fun LiveTelemetryCard(
                         Text(
                             text = ipLabel,
                             fontSize = 11.sp,
+                            fontFamily = MonoFontFamily,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.primary,
                             maxLines = 1,
@@ -197,49 +204,97 @@ fun BottomControlDock(
     onToggleConnection: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isRule = routingMode == "RULE"
+    val ruleBg by androidx.compose.animation.animateColorAsState(
+        targetValue = if (isRule) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+        label = "rule_bg"
+    )
+    val ruleFg by androidx.compose.animation.animateColorAsState(
+        targetValue = if (isRule) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+        label = "rule_fg"
+    )
+    val globalBg by androidx.compose.animation.animateColorAsState(
+        targetValue = if (!isRule) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+        label = "global_bg"
+    )
+    val globalFg by androidx.compose.animation.animateColorAsState(
+        targetValue = if (!isRule) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+        label = "global_fg"
+    )
+
+    val buttonColor by androidx.compose.animation.animateColorAsState(
+        targetValue = when (vpnState) {
+            VlessVpnService.ConnectionStatus.CONNECTED -> MaterialTheme.colorScheme.secondary
+            VlessVpnService.ConnectionStatus.CONNECTING -> MaterialTheme.colorScheme.primaryContainer
+            else -> MaterialTheme.colorScheme.primary
+        },
+        label = "connect_btn_bg"
+    )
+    val contentColor by androidx.compose.animation.animateColorAsState(
+        targetValue = when (vpnState) {
+            VlessVpnService.ConnectionStatus.CONNECTED -> MaterialTheme.colorScheme.onSecondary
+            VlessVpnService.ConnectionStatus.CONNECTING -> MaterialTheme.colorScheme.onPrimaryContainer
+            else -> MaterialTheme.colorScheme.onPrimary
+        },
+        label = "connect_btn_fg"
+    )
+
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
         ),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Left: Easy thumb-reach Routing Mode Segmented Switcher
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (routingMode == "RULE") "Режим: По правилам" else "Режим: Глобальный",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = 6.dp)
-                )
+            // Tier 1: Mode label + inset pill segmented switch
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                    Text(
+                        text = "Маршрутизация",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = if (isRule) "По правилам" else "Весь трафик",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.surface)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f))
                         .border(
                             1.dp,
-                            MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
-                            RoundedCornerShape(10.dp)
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.16f),
+                            RoundedCornerShape(12.dp)
                         )
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    val isRule = routingMode == "RULE"
                     Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .background(if (isRule) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            .widthIn(min = 76.dp)
+                            .heightIn(min = 40.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(ruleBg)
                             .clickable { onSetMode("RULE") }
-                            .minimumInteractiveComponentSize()
-                            .padding(vertical = 10.dp)
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
                             .testTag("mode_rule_chip"),
                         contentAlignment = Alignment.Center
                     ) {
@@ -247,16 +302,18 @@ fun BottomControlDock(
                             text = "RULE",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (isRule) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                            letterSpacing = 0.4.sp,
+                            color = ruleFg
                         )
                     }
                     Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .background(if (!isRule) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            .widthIn(min = 76.dp)
+                            .heightIn(min = 40.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(globalBg)
                             .clickable { onSetMode("GLOBAL") }
-                            .minimumInteractiveComponentSize()
-                            .padding(vertical = 10.dp)
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
                             .testTag("mode_global_chip"),
                         contentAlignment = Alignment.Center
                     ) {
@@ -264,24 +321,14 @@ fun BottomControlDock(
                             text = "GLOBAL",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (!isRule) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                            letterSpacing = 0.4.sp,
+                            color = globalFg
                         )
                     }
                 }
             }
 
-            // Right: Ergonomic Thumb-Zone Primary Connect Button
-            val buttonColor = when (vpnState) {
-                VlessVpnService.ConnectionStatus.CONNECTED -> MaterialTheme.colorScheme.secondary
-                VlessVpnService.ConnectionStatus.CONNECTING -> MaterialTheme.colorScheme.primaryContainer
-                else -> MaterialTheme.colorScheme.primary
-            }
-            val contentColor = when (vpnState) {
-                VlessVpnService.ConnectionStatus.CONNECTED -> MaterialTheme.colorScheme.onSecondary
-                VlessVpnService.ConnectionStatus.CONNECTING -> MaterialTheme.colorScheme.onPrimaryContainer
-                else -> MaterialTheme.colorScheme.onPrimary
-            }
-
+            // Tier 2: Full-width hero primary connect CTA
             Button(
                 onClick = onToggleConnection,
                 colors = ButtonDefaults.buttonColors(
@@ -289,9 +336,10 @@ fun BottomControlDock(
                     contentColor = contentColor
                 ),
                 shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
                 modifier = Modifier
-                    .heightIn(min = 58.dp)
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
                     .testTag("vpn_connect_button")
             ) {
                 if (vpnState == VlessVpnService.ConnectionStatus.CONNECTING ||
@@ -310,7 +358,7 @@ fun BottomControlDock(
                     Icon(
                         imageVector = Icons.Default.Sync,
                         contentDescription = "Смена состояния",
-                        modifier = Modifier.size(22.dp).rotate(angle)
+                        modifier = Modifier.size(20.dp).rotate(angle)
                     )
                 } else {
                     Icon(
@@ -320,19 +368,20 @@ fun BottomControlDock(
                             Icons.Default.PlayArrow
                         },
                         contentDescription = "Подключить или отключить VPN",
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = when (vpnState) {
                         VlessVpnService.ConnectionStatus.CONNECTED -> "ОТКЛЮЧИТЬ"
-                        VlessVpnService.ConnectionStatus.CONNECTING -> "ЗАПУСК..."
-                        VlessVpnService.ConnectionStatus.DISCONNECTING -> "СТОП..."
+                        VlessVpnService.ConnectionStatus.CONNECTING -> "ПОДКЛЮЧЕНИЕ..."
+                        VlessVpnService.ConnectionStatus.DISCONNECTING -> "ОТКЛЮЧЕНИЕ..."
                         else -> "ПОДКЛЮЧИТЬ"
                     },
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Bold
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.6.sp
                 )
             }
         }
@@ -349,7 +398,15 @@ fun InfoChip(
 ) {
     Card(
         modifier = modifier
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+            .then(
+                if (onClick != null) {
+                    Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable(onClick = onClick)
+                } else {
+                    Modifier
+                }
+            ),
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))

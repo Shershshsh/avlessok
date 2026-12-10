@@ -21,7 +21,8 @@ object SingBoxConfigGenerator {
         rules: List<RoutingRule>,
         dnsLeakProtection: Boolean = true,
         blockIpv6: Boolean = true,
-        serverIp: String = ""
+        serverIp: String = "",
+        effectivePerAppProxy: Boolean? = null
     ): String {
         val root = JSONObject()
 
@@ -34,8 +35,10 @@ object SingBoxConfigGenerator {
 
         val isGlobal = routingMode.equals("GLOBAL", ignoreCase = true)
         val proxyAppRules = rules.filter { it.action == RoutingRule.ACTION_PROXY && it.type == RoutingRule.TYPE_PROCESS }
-        val isPerAppProxy = !isGlobal && proxyAppRules.isNotEmpty()
-        val nonProcessRules = rules.filter { it.type != RoutingRule.TYPE_PROCESS }
+        val isPerAppProxy = effectivePerAppProxy ?: (!isGlobal && proxyAppRules.isNotEmpty())
+        val nonProcessRules = RoutingRule.sortByPrecedence(
+            rules.filter { it.type != RoutingRule.TYPE_PROCESS }
+        )
 
         // 2. DNS Config
         val dns = JSONObject()
@@ -51,11 +54,11 @@ object SingBoxConfigGenerator {
         }
         dnsServers.put(remoteDns)
 
-        // Direct local DNS
+        // Direct local DNS (8.8.8.8 is more broadly reachable across restricted ISPs than 1.1.1.1 UDP)
         val directDns = JSONObject().apply {
             put("type", "udp")
             put("tag", "local-dns")
-            put("server", "1.1.1.1")
+            put("server", "8.8.8.8")
         }
         dnsServers.put(directDns)
 
@@ -72,8 +75,13 @@ object SingBoxConfigGenerator {
         val dnsRules = JSONArray()
         if (dnsLeakProtection && !isGlobal && !isPerAppProxy) {
             val proxiedDomains = nonProcessRules
-                .filter { it.action == RoutingRule.ACTION_PROXY && it.type == RoutingRule.TYPE_DOMAIN }
+                .filter {
+                    it.action == RoutingRule.ACTION_PROXY &&
+                        it.type == RoutingRule.TYPE_DOMAIN &&
+                        !RoutingRule.isIpOrCidr(it.value)
+                }
                 .map { it.value }
+                .distinct()
             if (proxiedDomains.isNotEmpty()) {
                 val pRule = JSONObject().apply {
                     put("domain_suffix", JSONArray(proxiedDomains))
@@ -85,6 +93,7 @@ object SingBoxConfigGenerator {
             val proxiedGeosites = nonProcessRules
                 .filter { it.action == RoutingRule.ACTION_PROXY && it.type == RoutingRule.TYPE_GEOSITE }
                 .map { "geosite-${it.value}" }
+                .distinct()
             if (proxiedGeosites.isNotEmpty()) {
                 val gsRule = JSONObject().apply {
                     put("rule_set", JSONArray(proxiedGeosites))
@@ -122,6 +131,224 @@ object SingBoxConfigGenerator {
 
         // 4. Outbounds
         val outbounds = JSONArray()
+        val proxy = if (profile.isHysteria2) {
+            buildHysteria2Outbound(profile)
+        } else {
+            buildVlessOutbound(profile)
+        }
+
+        outbounds.put(proxy)
+        outbounds.put(JSONObject().apply {
+            put("type", "direct")
+            put("tag", "direct")
+        })
+        outbounds.put(JSONObject().apply {
+            put("type", "block")
+            put("tag", "block")
+        })
+        root.put("outbounds", outbounds)
+
+        // 5. Routing Config
+        val route = JSONObject()
+        val routeRules = JSONArray()
+        val ruleSets = JSONArray()
+        val addedRuleSets = mutableSetOf<String>()
+
+        fun addRuleSet(tag: String, url: String) {
+            if (addedRuleSets.add(tag)) {
+                ruleSets.put(JSONObject().apply {
+                    put("tag", tag)
+                    put("type", "remote")
+                    put("format", "binary")
+                    put("url", url)
+                    put("download_detour", "proxy")
+                })
+            }
+        }
+
+        // Sniff protocol & domain first
+        routeRules.put(JSONObject().put("action", "sniff"))
+
+        // Hijack DNS packets to sing-box DNS module
+        routeRules.put(JSONObject().apply {
+            put("protocol", "dns")
+            put("action", "hijack-dns")
+        })
+
+        // Explicitly block IPv6 traffic in core when IPv6 leak protection is active
+        if (blockIpv6) {
+            routeRules.put(JSONObject().apply {
+                put("ip_version", 6)
+                put("outbound", "block")
+            })
+        }
+
+        // Prevent server routing loops at core level (by resolved IP or domain fallback)
+        val isServerIp = serverIp.isNotEmpty()
+        if (isServerIp) {
+            routeRules.put(JSONObject().apply {
+                put("ip_cidr", JSONArray().put(if (serverIp.contains(":")) "$serverIp/128" else "$serverIp/32"))
+                put("outbound", "direct")
+            })
+        } else if (profile.server.isNotBlank() && !profile.server.matches(Regex("^(\\d{1,3}\\.){3}\\d{1,3}$")) && !profile.server.contains(":")) {
+            routeRules.put(JSONObject().apply {
+                put("domain", JSONArray().put(profile.server))
+                put("outbound", "direct")
+            })
+        }
+
+        // Always bypass private/LAN subnets
+        routeRules.put(JSONObject().apply {
+            put("ip_is_private", true)
+            put("outbound", "direct")
+        })
+
+        // Route in-app diagnostic probes (exit-IP & tunnel latency) straight through VLESS proxy
+        routeRules.put(JSONObject().apply {
+            put("inbound", JSONArray().put("probe-in"))
+            put("outbound", "proxy")
+        })
+
+        if (!isGlobal) {
+            // Apply custom domain/geosite/geoip split-tunneling rules
+            for (rule in nonProcessRules) {
+                val cleanValue = rule.value.trim()
+                if (cleanValue.isEmpty()) continue
+                val targetOutbound = when (rule.action) {
+                    RoutingRule.ACTION_PROXY -> "proxy"
+                    RoutingRule.ACTION_DIRECT -> "direct"
+                    else -> "block"
+                }
+
+                val sbRule = JSONObject().apply {
+                    put("outbound", targetOutbound)
+                }
+
+                when (rule.type) {
+                    RoutingRule.TYPE_DOMAIN -> {
+                        if (RoutingRule.isIpOrCidr(cleanValue)) {
+                            sbRule.put("ip_cidr", JSONArray().put(RoutingRule.toCidr(cleanValue)))
+                        } else {
+                            // Use domain_suffix so root domain + subdomains match automatically
+                            sbRule.put("domain_suffix", JSONArray().put(cleanValue))
+                        }
+                        routeRules.put(sbRule)
+                    }
+                    RoutingRule.TYPE_GEOSITE -> {
+                        val rsTag = "geosite-$cleanValue"
+                        addRuleSet(
+                            rsTag,
+                            "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-$cleanValue.srs"
+                        )
+                        sbRule.put("rule_set", JSONArray().put(rsTag))
+                        routeRules.put(sbRule)
+                    }
+                    RoutingRule.TYPE_GEOIP -> {
+                        val rsTag = "geoip-$cleanValue"
+                        addRuleSet(
+                            rsTag,
+                            "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-$cleanValue.srs"
+                        )
+                        sbRule.put("rule_set", JSONArray().put(rsTag))
+                        routeRules.put(sbRule)
+                    }
+                }
+            }
+        }
+
+        if (ruleSets.length() > 0) {
+            route.put("rule_set", ruleSets)
+        }
+        route.put("rules", routeRules)
+        route.put("final", if (isGlobal || isPerAppProxy) "proxy" else "direct")
+        route.put("default_domain_resolver", "local-dns")
+        root.put("route", route)
+
+        return root.toString(2)
+    }
+
+    /**
+     * Converts Hysteria 2 port-hopping specifications such as "20000-50000" or "20000-20010,30000"
+     * into sing-box 1.11+ `server_ports` format ("20000:50000", "30000:30000").
+     */
+    internal fun formatSingBoxServerPorts(mport: String): List<String> {
+        val trimmed = mport.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val result = mutableListOf<String>()
+        for (token in trimmed.split(",")) {
+            val part = token.trim()
+            if (part.isEmpty()) continue
+            val normalized = part.replace('-', ':')
+            if (normalized.contains(':')) {
+                val bounds = normalized.split(':', limit = 2)
+                val start = bounds[0].trim().toIntOrNull() ?: continue
+                val end = bounds[1].trim().toIntOrNull() ?: continue
+                if (start in 1..65535 && end in 1..65535 && start <= end) {
+                    result.add("$start:$end")
+                }
+            } else {
+                val single = normalized.toIntOrNull() ?: continue
+                if (single in 1..65535) {
+                    result.add("$single:$single")
+                }
+            }
+        }
+        return result.distinct()
+    }
+
+    private fun buildHysteria2Outbound(profile: VlessProfile): JSONObject {
+        return JSONObject().apply {
+            put("type", "hysteria2")
+            put("tag", "proxy")
+            put("server", profile.server)
+
+            val portRanges = formatSingBoxServerPorts(profile.mport)
+            if (portRanges.isNotEmpty()) {
+                put("server_ports", JSONArray(portRanges))
+                put("hop_interval", "30s")
+            } else {
+                put("server_port", profile.port)
+            }
+
+            if (profile.upMbps > 0) {
+                put("up_mbps", profile.upMbps)
+            }
+            if (profile.downMbps > 0) {
+                put("down_mbps", profile.downMbps)
+            }
+            if (profile.password.isNotEmpty()) {
+                put("password", profile.password)
+            }
+
+            if (profile.obfsType.equals("salamander", ignoreCase = true) && profile.obfsPassword.isNotBlank()) {
+                put(
+                    "obfs",
+                    JSONObject().apply {
+                        put("type", "salamander")
+                        put("password", profile.obfsPassword)
+                    }
+                )
+            }
+
+            // Hysteria 2 always uses QUIC TLS (without uTLS)
+            val tls = JSONObject().apply {
+                put("enabled", true)
+                put("server_name", profile.sni.ifEmpty { profile.server })
+                if (profile.allowInsecure) {
+                    put("insecure", true)
+                }
+                if (profile.alpn.isNotEmpty()) {
+                    val alpnList = profile.alpn.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                    if (alpnList.isNotEmpty()) {
+                        put("alpn", JSONArray(alpnList))
+                    }
+                }
+            }
+            put("tls", tls)
+        }
+    }
+
+    private fun buildVlessOutbound(profile: VlessProfile): JSONObject {
         val proxy = JSONObject().apply {
             put("type", "vless")
             put("tag", "proxy")
@@ -215,119 +442,6 @@ object SingBoxConfigGenerator {
             }
         }
 
-        outbounds.put(proxy)
-        outbounds.put(JSONObject().apply {
-            put("type", "direct")
-            put("tag", "direct")
-        })
-        outbounds.put(JSONObject().apply {
-            put("type", "block")
-            put("tag", "block")
-        })
-        root.put("outbounds", outbounds)
-
-        // 5. Routing Config
-        val route = JSONObject()
-        val routeRules = JSONArray()
-        val ruleSets = JSONArray()
-        val addedRuleSets = mutableSetOf<String>()
-
-        fun addRuleSet(tag: String, url: String) {
-            if (addedRuleSets.add(tag)) {
-                ruleSets.put(JSONObject().apply {
-                    put("tag", tag)
-                    put("type", "remote")
-                    put("format", "binary")
-                    put("url", url)
-                    put("download_detour", "direct")
-                })
-            }
-        }
-
-        // Sniff protocol & domain first
-        routeRules.put(JSONObject().put("action", "sniff"))
-
-        // Hijack DNS packets to sing-box DNS module
-        routeRules.put(JSONObject().apply {
-            put("protocol", "dns")
-            put("action", "hijack-dns")
-        })
-
-        // Explicitly block IPv6 traffic in core when IPv6 leak protection is active
-        if (blockIpv6) {
-            routeRules.put(JSONObject().apply {
-                put("ip_version", 6)
-                put("outbound", "block")
-            })
-        }
-
-        // Prevent server routing loops at core level
-        if (serverIp.isNotEmpty()) {
-            routeRules.put(JSONObject().apply {
-                put("ip_cidr", JSONArray().put(if (serverIp.contains(":")) "$serverIp/128" else "$serverIp/32"))
-                put("outbound", "direct")
-            })
-        }
-
-        // Always bypass private/LAN subnets
-        routeRules.put(JSONObject().apply {
-            put("ip_is_private", true)
-            put("outbound", "direct")
-        })
-
-        // Route in-app diagnostic probes (exit-IP & tunnel latency) straight through VLESS proxy
-        routeRules.put(JSONObject().apply {
-            put("inbound", JSONArray().put("probe-in"))
-            put("outbound", "proxy")
-        })
-
-        if (!isGlobal) {
-            // Apply custom domain/geosite/geoip split-tunneling rules
-            for (rule in nonProcessRules) {
-                val targetOutbound = when (rule.action) {
-                    RoutingRule.ACTION_PROXY -> "proxy"
-                    RoutingRule.ACTION_DIRECT -> "direct"
-                    else -> "block"
-                }
-
-                val sbRule = JSONObject().apply {
-                    put("outbound", targetOutbound)
-                }
-
-                when (rule.type) {
-                    RoutingRule.TYPE_DOMAIN -> {
-                        // Use domain_suffix so root domain + subdomains match automatically
-                        sbRule.put("domain_suffix", JSONArray().put(rule.value))
-                        routeRules.put(sbRule)
-                    }
-                    RoutingRule.TYPE_GEOSITE -> {
-                        val rsTag = "geosite-${rule.value}"
-                        addRuleSet(
-                            rsTag,
-                            "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-${rule.value}.srs"
-                        )
-                        sbRule.put("rule_set", JSONArray().put(rsTag))
-                        routeRules.put(sbRule)
-                    }
-                    RoutingRule.TYPE_GEOIP -> {
-                        val rsTag = "geoip-${rule.value}"
-                        addRuleSet(
-                            rsTag,
-                            "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-${rule.value}.srs"
-                        )
-                        sbRule.put("rule_set", JSONArray().put(rsTag))
-                        routeRules.put(sbRule)
-                    }
-                }
-            }
-        }
-
-        route.put("rule_set", ruleSets)
-        route.put("rules", routeRules)
-        route.put("final", if (isGlobal || isPerAppProxy) "proxy" else "direct")
-        route.put("default_domain_resolver", "local-dns")
-        root.put("route", route)
-
-        return root.toString(2)
+        return proxy
     }
 }

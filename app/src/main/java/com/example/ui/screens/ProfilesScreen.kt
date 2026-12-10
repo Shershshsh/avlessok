@@ -3,7 +3,6 @@ package com.example.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,30 +24,48 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.Subscription
 import com.example.data.VlessProfile
+import com.example.network.TrafficFormatter
 import com.example.parser.VlessUrlParser
+import com.example.ui.theme.MonoFontFamily
 import com.example.ui.viewmodel.VpnViewModel
+import com.example.vpn.VlessVpnService
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun ProfilesScreen(
     viewModel: VpnViewModel,
+    onShowMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val allProfiles by viewModel.allProfiles.collectAsStateWithLifecycle()
+    val allSubscriptions by viewModel.allSubscriptions.collectAsStateWithLifecycle()
+    val refreshingSubscriptionIds by viewModel.refreshingSubscriptionIds.collectAsStateWithLifecycle()
     val selectedProfile by viewModel.selectedProfile.collectAsStateWithLifecycle()
+    val activeProfile by viewModel.activeProfile.collectAsStateWithLifecycle()
+    val vpnState by viewModel.vpnState.collectAsStateWithLifecycle()
     val profileLatencies by viewModel.profileLatencies.collectAsStateWithLifecycle()
     val isPingingAll by viewModel.isPingingAll.collectAsStateWithLifecycle()
     val isImporting by viewModel.isImporting.collectAsStateWithLifecycle()
+    val importError by viewModel.importError.collectAsStateWithLifecycle()
 
     var showImportDialog by remember { mutableStateOf(false) }
     var editingProfile by remember { mutableStateOf<VlessProfile?>(null) }
+    var deletingProfile by remember { mutableStateOf<VlessProfile?>(null) }
+    var deletingSubscription by remember { mutableStateOf<Subscription?>(null) }
 
     Scaffold(
         floatingActionButton = {
             ExtendedFloatingActionButton(
-                onClick = { showImportDialog = true },
-                icon = { Icon(Icons.Default.Add, contentDescription = "Импортировать VLESS-ключ") },
+                onClick = {
+                    viewModel.clearImportError()
+                    showImportDialog = true
+                },
+                icon = { Icon(Icons.Default.Add, contentDescription = "Импортировать профиль или подписку") },
                 text = { Text("Добавить ключ") },
                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -74,48 +91,79 @@ fun ProfilesScreen(
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.primary,
-                    letterSpacing = 1.sp
+                    letterSpacing = 1.sp,
+                    modifier = Modifier.weight(1f)
                 )
 
-                if (allProfiles.isNotEmpty()) {
-                    OutlinedButton(
-                        onClick = { viewModel.pingAllProfiles() },
-                        enabled = !isPingingAll,
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier
-                            .heightIn(min = 36.dp)
-                            .testTag("ping_all_profiles_button")
-                    ) {
-                        if (isPingingAll) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(14.dp),
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Default.Speed,
-                                contentDescription = "Проверить пинг всех серверов",
-                                modifier = Modifier.size(15.dp)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (allSubscriptions.isNotEmpty()) {
+                        val isAnySubRefreshing = refreshingSubscriptionIds.isNotEmpty()
+                        OutlinedButton(
+                            onClick = { viewModel.refreshAllSubscriptions() },
+                            enabled = !isAnySubRefreshing,
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .testTag("refresh_all_subscriptions_button")
+                        ) {
+                            if (isAnySubRefreshing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Sync,
+                                    contentDescription = "Обновить все подписки",
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(text = "Подписки", fontSize = 11.sp)
+                        }
+                    }
+
+                    if (allProfiles.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = { viewModel.pingAllProfiles() },
+                            enabled = !isPingingAll,
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .testTag("ping_all_profiles_button")
+                        ) {
+                            if (isPingingAll) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Speed,
+                                    contentDescription = "Проверить пинг всех серверов",
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isPingingAll) "Проверка..." else "Пинг всех",
+                                fontSize = 11.sp
                             )
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (isPingingAll) "Проверка..." else "Пинг всех",
-                            fontSize = 12.sp
-                        )
                     }
                 }
             }
 
             Text(
-                text = "Нажмите на карточку, чтобы выбрать сервер. При активном VPN переключение произойдёт автоматически.",
-                fontSize = 13.sp,
+                text = "Поддерживаются VLESS (Reality, XHTTP, WS, gRPC) и Hysteria 2. При активном VPN выбор сервера переключает туннель автоматически.",
+                fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp, bottom = 14.dp)
+                modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
             )
 
-            if (allProfiles.isEmpty()) {
+            if (allProfiles.isEmpty() && allSubscriptions.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -137,7 +185,7 @@ fun ProfilesScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Нажмите «Добавить ключ», чтобы вставить vless:// или ссылку подписки",
+                            text = "Нажмите «Добавить ключ», чтобы вставить vless://, hy2:// или URL подписки",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
                         )
@@ -147,27 +195,64 @@ fun ProfilesScreen(
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 80.dp)
+                    contentPadding = PaddingValues(bottom = 84.dp)
                 ) {
+                    if (allSubscriptions.isNotEmpty()) {
+                        item(key = "subscriptions_header") {
+                            Text(
+                                text = "ПОДПИСКИ (${allSubscriptions.size})",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                letterSpacing = 0.8.sp
+                            )
+                        }
+
+                        items(allSubscriptions, key = { "sub_${it.id}" }) { subscription ->
+                            SubscriptionCard(
+                                subscription = subscription,
+                                isRefreshing = subscription.id in refreshingSubscriptionIds,
+                                onRefresh = { viewModel.refreshSubscription(subscription) },
+                                onDelete = { deletingSubscription = subscription }
+                            )
+                        }
+
+                        if (allProfiles.isNotEmpty()) {
+                            item(key = "servers_header") {
+                                Text(
+                                    text = "СЕРВЕРЫ (${allProfiles.size})",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    letterSpacing = 0.8.sp,
+                                    modifier = Modifier.padding(top = 4.dp)
+                                )
+                            }
+                        }
+                    }
+
                     items(allProfiles, key = { it.id }) { profile ->
                         val isSelected = profile.id == selectedProfile?.id
+                        val isConnectedActive = vpnState == VlessVpnService.ConnectionStatus.CONNECTED &&
+                            activeProfile?.id == profile.id
                         val hasLatencyEntry = profileLatencies.containsKey(profile.id)
                         val latencyMs = profileLatencies[profile.id]
 
                         ProfileItemCard(
                             profile = profile,
                             isSelected = isSelected,
+                            isConnectedActive = isConnectedActive,
                             hasLatencyEntry = hasLatencyEntry,
                             latencyMs = latencyMs,
                             onSelect = { viewModel.selectProfile(profile.id) },
                             onCopy = {
-                                val vlessUrl = VlessUrlParser.toUrl(profile)
+                                val profileUrl = VlessUrlParser.toUrl(profile)
                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                clipboard.setPrimaryClip(ClipData.newPlainText("vless_profile", vlessUrl))
-                                Toast.makeText(context, "Ссылка профиля скопирована", Toast.LENGTH_SHORT).show()
+                                clipboard.setPrimaryClip(ClipData.newPlainText("vpn_profile", profileUrl))
+                                onShowMessage("Ссылка профиля скопирована")
                             },
                             onEdit = { editingProfile = profile },
-                            onDelete = { viewModel.deleteProfile(profile) }
+                            onDelete = { deletingProfile = profile }
                         )
                     }
                 }
@@ -175,41 +260,277 @@ fun ProfilesScreen(
         }
 
         if (showImportDialog) {
-            var importStarted by remember { mutableStateOf(false) }
-            LaunchedEffect(importStarted, isImporting) {
-                if (importStarted && !isImporting) {
-                    showImportDialog = false
-                }
-            }
             ImportProfileDialog(
                 isImporting = isImporting,
+                errorMessage = importError,
+                onClearError = { viewModel.clearImportError() },
                 onImport = { text ->
-                    importStarted = true
-                    viewModel.addProfileFromUrl(text)
+                    viewModel.addProfileFromUrl(text) {
+                        showImportDialog = false
+                    }
                 },
-                onDismiss = { showImportDialog = false }
+                onImportWithSubName = { text, subName ->
+                    viewModel.addProfileFromUrl(text, customSubName = subName) {
+                        showImportDialog = false
+                    }
+                },
+                onDismiss = {
+                    viewModel.clearImportError()
+                    showImportDialog = false
+                }
             )
         }
 
         editingProfile?.let { target ->
             EditProfileDialog(
                 profile = target,
-                onSave = { name, server, port, sni, path, xhttpMode, fp, sid ->
+                onSave = { form ->
                     viewModel.updateProfile(
                         original = target,
-                        name = name,
-                        server = server,
-                        port = port,
-                        sni = sni,
-                        path = path,
-                        xhttpMode = xhttpMode,
-                        fp = fp,
-                        sid = sid
+                        name = form.name,
+                        server = form.server,
+                        port = form.port,
+                        uuid = form.uuid,
+                        type = form.type,
+                        security = form.security,
+                        sni = form.sni,
+                        pbk = form.pbk,
+                        path = form.path,
+                        host = form.host,
+                        serviceName = form.serviceName,
+                        xhttpMode = form.xhttpMode,
+                        fp = form.fp,
+                        sid = form.sid,
+                        flow = form.flow,
+                        alpn = form.alpn,
+                        allowInsecure = form.allowInsecure,
+                        spiderX = form.spiderX,
+                        extra = form.extra,
+                        protocol = form.protocol,
+                        obfsType = form.obfsType,
+                        obfsPassword = form.obfsPassword,
+                        upMbps = form.upMbps,
+                        downMbps = form.downMbps,
+                        mport = form.mport
                     )
                     editingProfile = null
                 },
                 onDismiss = { editingProfile = null }
             )
+        }
+
+        deletingProfile?.let { target ->
+            AlertDialog(
+                onDismissRequest = { deletingProfile = null },
+                title = { Text("Удалить профиль?") },
+                text = { Text("Профиль «${target.name}» (${target.server}:${target.port}) будет удалён без возможности восстановления.") },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            viewModel.deleteProfile(target)
+                            deletingProfile = null
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
+                        modifier = Modifier.testTag("confirm_delete_profile_button")
+                    ) {
+                        Text("Удалить")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deletingProfile = null }) {
+                        Text("Отмена")
+                    }
+                }
+            )
+        }
+
+        deletingSubscription?.let { target ->
+            AlertDialog(
+                onDismissRequest = { deletingSubscription = null },
+                title = { Text("Удалить подписку?") },
+                text = {
+                    Text(
+                        "Подписка «${target.name}» и все загруженные из неё серверы (${target.profileCount}) будут удалены. Профили, добавленные вручную, сохранятся."
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            viewModel.deleteSubscription(target)
+                            deletingSubscription = null
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
+                        modifier = Modifier.testTag("confirm_delete_sub_button")
+                    ) {
+                        Text("Удалить")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deletingSubscription = null }) {
+                        Text("Отмена")
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SubscriptionCard(
+    subscription: Subscription,
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val expiryLabel = remember(subscription.expireEpochSec) {
+        if (subscription.expireEpochSec > 0L) {
+            SimpleDateFormat("dd.MM.yyyy", Locale.getDefault())
+                .format(Date(subscription.expireEpochSec * 1000L))
+        } else {
+            null
+        }
+    }
+    val updatedLabel = remember(subscription.lastUpdatedMs) {
+        if (subscription.lastUpdatedMs > 0L) {
+            SimpleDateFormat("dd.MM HH:mm", Locale.getDefault())
+                .format(Date(subscription.lastUpdatedMs))
+        } else {
+            null
+        }
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("subscription_card_${subscription.id}"),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.RssFeed,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = subscription.name,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = "${subscription.profileCount} узл.",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onRefresh,
+                        enabled = !isRefreshing,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("refresh_sub_${subscription.id}")
+                    ) {
+                        if (isRefreshing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Обновить подписку",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onDelete,
+                        enabled = !isRefreshing,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("delete_sub_${subscription.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteOutline,
+                            contentDescription = "Удалить подписку",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            if (subscription.hasTrafficQuota) {
+                LinearProgressIndicator(
+                    progress = { subscription.usageFraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                )
+            }
+
+            val metaParts = buildList {
+                if (subscription.hasTrafficQuota) {
+                    add("${TrafficFormatter.formatBytes(subscription.usedBytes)} / ${TrafficFormatter.formatBytes(subscription.totalBytes)}")
+                }
+                if (expiryLabel != null) {
+                    add("До $expiryLabel")
+                }
+                if (updatedLabel != null) {
+                    add("Обн. $updatedLabel")
+                }
+            }
+            if (metaParts.isNotEmpty()) {
+                Text(
+                    text = metaParts.joinToString(" • "),
+                    fontSize = 11.sp,
+                    fontFamily = MonoFontFamily,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
@@ -218,6 +539,7 @@ fun ProfilesScreen(
 fun ProfileItemCard(
     profile: VlessProfile,
     isSelected: Boolean,
+    isConnectedActive: Boolean = false,
     hasLatencyEntry: Boolean,
     latencyMs: Long?,
     onSelect: () -> Unit,
@@ -228,6 +550,7 @@ fun ProfileItemCard(
     var menuExpanded by remember { mutableStateOf(false) }
     val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)
     val cardBg = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surface
+    val badgeTint = if (profile.isHysteria2) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary
 
     Card(
         modifier = Modifier
@@ -264,17 +587,34 @@ fun ProfileItemCard(
                         modifier = Modifier.weight(1f, fill = false)
                     )
 
+                    if (isConnectedActive) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.22f))
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                .testTag("active_profile_badge_${profile.id}")
+                        ) {
+                            Text(
+                                text = "АКТИВЕН",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
+                    }
+
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
-                            .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f))
+                            .background(badgeTint.copy(alpha = 0.16f))
                             .padding(horizontal = 5.dp, vertical = 1.dp)
                     ) {
                         Text(
-                            text = profile.type.uppercase(),
+                            text = profile.protocolBadge,
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.secondary
+                            color = badgeTint
                         )
                     }
 
@@ -293,6 +633,7 @@ fun ProfileItemCard(
                             Text(
                                 text = latencyMs?.let { "$it мс" } ?: "Таймаут",
                                 fontSize = 9.sp,
+                                fontFamily = MonoFontFamily,
                                 fontWeight = FontWeight.Bold,
                                 color = badgeColor
                             )
@@ -302,9 +643,15 @@ fun ProfileItemCard(
 
                 Spacer(modifier = Modifier.height(2.dp))
 
+                val portSuffix = if (profile.isHysteria2 && profile.mport.isNotBlank()) {
+                    "${profile.port} (${profile.mport})"
+                } else {
+                    profile.port.toString()
+                }
                 Text(
-                    text = "${profile.server}:${profile.port} • ${profile.security.uppercase()}",
+                    text = "${profile.server}:$portSuffix • ${profile.security.uppercase()} • ${profile.coreEngineLabel}",
                     fontSize = 11.sp,
+                    fontFamily = MonoFontFamily,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -330,7 +677,7 @@ fun ProfileItemCard(
                     onDismissRequest = { menuExpanded = false }
                 ) {
                     DropdownMenuItem(
-                        text = { Text("Копировать vless://") },
+                        text = { Text("Копировать ссылку") },
                         leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)) },
                         onClick = {
                             menuExpanded = false

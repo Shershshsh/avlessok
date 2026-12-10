@@ -1,12 +1,19 @@
 package com.example
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,29 +31,40 @@ import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.AppDatabase
 import com.example.data.RoutingRuleRepository
+import com.example.data.SubscriptionRepository
 import com.example.data.VlessPreferencesRepository
 import com.example.data.VlessProfileRepository
 import com.example.log.VpnLogger
+import com.example.parser.VlessUrlParser
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.ProfilesScreen
 import com.example.ui.screens.RulesScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.viewmodel.VpnViewModel
+import com.example.vpn.VlessTileService
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import java.io.PrintWriter
 import java.io.StringWriter
 
@@ -114,11 +132,14 @@ class MainActivity : ComponentActivity() {
             val profileRepo = VlessProfileRepository(database.profileDao())
             val routingRepo = RoutingRuleRepository(database.routingRuleDao())
             val preferencesRepo = VlessPreferencesRepository(applicationContext)
+            val subscriptionRepo = SubscriptionRepository(database.subscriptionDao())
 
             viewModel = ViewModelProvider(
                 this,
-                VpnViewModel.Factory(application, profileRepo, routingRepo, preferencesRepo)
+                VpnViewModel.Factory(application, profileRepo, routingRepo, preferencesRepo, subscriptionRepo)
             )[VpnViewModel::class.java]
+
+            dispatchDeepLinkIfPresent(intent)
         } catch (e: Throwable) {
             initException = e
             android.util.Log.e("MainActivity", "Critical initialization failed", e)
@@ -162,6 +183,23 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        dispatchDeepLinkIfPresent(intent)
+    }
+
+    private fun dispatchDeepLinkIfPresent(intent: Intent?) {
+        if (!::viewModel.isInitialized) return
+        if (intent?.action == Intent.ACTION_VIEW) {
+            val dataString = intent.dataString
+            if (!dataString.isNullOrBlank()) {
+                viewModel.handleIncomingDeepLink(dataString)
+                intent.data = null
+            }
+        }
+    }
 }
 
 @Composable
@@ -169,8 +207,188 @@ private fun MainAppShell(
     viewModel: VpnViewModel,
     onRequestVpnPermission: () -> Unit
 ) {
-    var currentTab by remember { mutableStateOf(AppTab.DASHBOARD) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var currentTab by rememberSaveable { mutableStateOf(AppTab.DASHBOARD) }
     val snackbarHostState = remember { SnackbarHostState() }
+
+    val hasNotificationPermission = remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var hasPromptedNotifications by remember { mutableStateOf(false) }
+
+    val notificationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotificationPermission.value = granted
+        if (!granted) {
+            VpnLogger.log("Уведомления отклонены — VPN продолжит работу без индикатора в шторке.")
+        }
+        viewModel.toggleVpnConnection(context)
+    }
+
+    val settingsNotificationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotificationPermission.value = granted
+        scope.launch {
+            snackbarHostState.showSnackbar(
+                if (granted) "Уведомления о статусе VPN включены."
+                else "Уведомления отклонены. Их можно включить в системных настройках."
+            )
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotificationPermission.value =
+                    Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                        ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.POST_NOTIFICATIONS
+                        ) == PackageManager.PERMISSION_GRANTED
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val onConnectClick: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !hasNotificationPermission.value &&
+            !hasPromptedNotifications
+        ) {
+            hasPromptedNotifications = true
+            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.toggleVpnConnection(context)
+        }
+    }
+
+    val onRequestNotificationsFromSettings: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+                hasNotificationPermission.value = true
+            } else {
+                settingsNotificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    val onOpenAppSettingsScreen: () -> Unit = {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", context.packageName, null)
+        }
+        context.startActivity(intent)
+    }
+
+    val onOpenVpnSystemSettings: () -> Unit = {
+        try {
+            context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
+        } catch (_: Exception) {
+            scope.launch { snackbarHostState.showSnackbar("Откройте «Настройки Android → Сеть и интернет → VPN».") }
+        }
+    }
+
+    var showManualTileGuide by remember { mutableStateOf(false) }
+    val onRequestPinQuickTile: () -> Unit = {
+        val launched = VlessTileService.requestPinTile(context) { message ->
+            scope.launch { snackbarHostState.showSnackbar(message) }
+        }
+        if (!launched) {
+            showManualTileGuide = true
+        }
+    }
+
+    val onShowMessage: (String) -> Unit = { msg ->
+        scope.launch { snackbarHostState.showSnackbar(msg) }
+    }
+
+    val pendingDeepLink by viewModel.pendingDeepLinkUri.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingDeepLink) {
+        if (pendingDeepLink != null) {
+            currentTab = AppTab.PROFILES
+        }
+    }
+
+    if (pendingDeepLink != null) {
+        val preview = remember(pendingDeepLink) {
+            VlessUrlParser.parseWithResult(pendingDeepLink ?: "")
+        }
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissPendingDeepLink() },
+            title = { Text("Импорт профиля по ссылке") },
+            text = {
+                when (preview) {
+                    is VlessUrlParser.ParseResult.Success -> {
+                        val p = preview.profile
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Добавить этот сервер в список профилей?", fontSize = 13.sp)
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(p.name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                    Text(
+                                        text = "${p.protocolBadge} • ${p.server}:${p.port} • ${p.coreEngineLabel}",
+                                        fontSize = 12.sp,
+                                        fontFamily = MonoFontFamily,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    is VlessUrlParser.ParseResult.Error -> {
+                        Text(preview.message, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                if (preview is VlessUrlParser.ParseResult.Success) {
+                    Button(
+                        onClick = { viewModel.confirmImportPendingDeepLink() },
+                        modifier = Modifier.testTag("confirm_deeplink_import_button")
+                    ) {
+                        Text("Импортировать")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissPendingDeepLink() }) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
+
+    if (showManualTileGuide) {
+        AlertDialog(
+            onDismissRequest = { showManualTileGuide = false },
+            title = { Text("Добавление плитки в шторку") },
+            text = {
+                Text(
+                    "На вашей версии Android плитку нужно закрепить вручную:\n1. Дважды свайпните вниз от верхнего края экрана.\n2. Нажмите значок карандаша (редактировать).\n3. Перетащите плитку «vlessok VPN» вверх в активную область.",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(onClick = { showManualTileGuide = false }) {
+                    Text("Понятно")
+                }
+            }
+        )
+    }
 
     // Return to Dashboard on system Back when viewing secondary tabs
     BackHandler(enabled = currentTab != AppTab.DASHBOARD) {
@@ -229,6 +447,14 @@ private fun MainAppShell(
                             currentTab = currentTab,
                             viewModel = viewModel,
                             onNavigateToProfiles = { currentTab = AppTab.PROFILES },
+                            onNavigateToRules = { currentTab = AppTab.RULES },
+                            onToggleConnection = onConnectClick,
+                            onShowMessage = onShowMessage,
+                            notificationsGranted = hasNotificationPermission.value,
+                            onRequestNotifications = onRequestNotificationsFromSettings,
+                            onOpenAppSettings = onOpenAppSettingsScreen,
+                            onRequestPinQuickTile = onRequestPinQuickTile,
+                            onOpenVpnSettings = onOpenVpnSystemSettings,
                             modifier = Modifier.widthIn(max = 680.dp)
                         )
                     }
@@ -265,6 +491,14 @@ private fun MainAppShell(
                     currentTab = currentTab,
                     viewModel = viewModel,
                     onNavigateToProfiles = { currentTab = AppTab.PROFILES },
+                    onNavigateToRules = { currentTab = AppTab.RULES },
+                    onToggleConnection = onConnectClick,
+                    onShowMessage = onShowMessage,
+                    notificationsGranted = hasNotificationPermission.value,
+                    onRequestNotifications = onRequestNotificationsFromSettings,
+                    onOpenAppSettings = onOpenAppSettingsScreen,
+                    onRequestPinQuickTile = onRequestPinQuickTile,
+                    onOpenVpnSettings = onOpenVpnSystemSettings,
                     modifier = Modifier.padding(innerPadding)
                 )
             }
@@ -277,16 +511,28 @@ private fun TabContent(
     currentTab: AppTab,
     viewModel: VpnViewModel,
     onNavigateToProfiles: () -> Unit,
+    onNavigateToRules: () -> Unit,
+    onToggleConnection: () -> Unit,
+    onShowMessage: (String) -> Unit,
+    notificationsGranted: Boolean,
+    onRequestNotifications: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+    onRequestPinQuickTile: () -> Unit,
+    onOpenVpnSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     when (currentTab) {
         AppTab.DASHBOARD -> DashboardScreen(
             viewModel = viewModel,
             onNavigateToProfiles = onNavigateToProfiles,
+            onNavigateToRules = onNavigateToRules,
+            onToggleConnection = onToggleConnection,
+            onShowMessage = onShowMessage,
             modifier = modifier
         )
         AppTab.PROFILES -> ProfilesScreen(
             viewModel = viewModel,
+            onShowMessage = onShowMessage,
             modifier = modifier
         )
         AppTab.RULES -> RulesScreen(
@@ -295,6 +541,11 @@ private fun TabContent(
         )
         AppTab.SETTINGS -> SettingsScreen(
             viewModel = viewModel,
+            notificationsGranted = notificationsGranted,
+            onRequestNotifications = onRequestNotifications,
+            onOpenAppSettings = onOpenAppSettings,
+            onRequestPinQuickTile = onRequestPinQuickTile,
+            onOpenVpnSettings = onOpenVpnSettings,
             modifier = modifier
         )
     }
@@ -343,7 +594,7 @@ private fun CrashDiagnosticsScreen(
                 item {
                     Text(
                         text = trace,
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = MonoFontFamily,
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -427,7 +678,7 @@ private fun InitFailureFallbackScreen(exception: Throwable?) {
                             Text(
                                 text = sw.toString(),
                                 fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = MonoFontFamily,
                                 color = MaterialTheme.colorScheme.error
                             )
                         }
