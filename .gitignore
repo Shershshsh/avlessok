@@ -23,3 +23,4 @@ app/src/main/jniLibs/**/*.so
 app/src/main/assets/geoip.dat
 app/src/main/assets/geosite.dat
 app/.core-versions/
+dist/

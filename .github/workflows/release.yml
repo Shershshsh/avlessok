@@ -1,0 +1,166 @@
+name: Build & Release APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Тег релиза (например v1.1.0; пусто = взять versionName из app/build.gradle.kts)'
+        required: false
+        default: ''
+      prerelease:
+        description: 'Пометить как Pre-release'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build & Publish APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Android SDK & accept licenses
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Extract version & release tag
+        id: meta
+        shell: bash
+        run: |
+          VERSION_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION_CODE=$(grep -E 'versionCode\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*=\s*([0-9]+).*/\1/')
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "${{ inputs.tag_name }}" ]; then
+            TAG="${{ inputs.tag_name }}"
+          else
+            TAG="v${VERSION_NAME}"
+          fi
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved version=${VERSION_NAME} (code ${VERSION_CODE}), tag=${TAG}"
+
+      - name: Prepare signing keystores
+        id: signing
+        shell: bash
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          if [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          fi
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+            echo "Using release signing keystore (R8-minified APK)."
+          else
+            echo "mode=universal" >> "$GITHUB_OUTPUT"
+            echo "Release keystore secrets not set; building signed universal APK with repo debug.keystore."
+          fi
+
+      - name: Run unit & Robolectric tests
+        shell: bash
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Build signed Release APK (R8)
+        if: steps.signing.outputs.mode == 'release'
+        shell: bash
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Build signed Universal APK
+        if: steps.signing.outputs.mode != 'release'
+        shell: bash
+        run: ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Package release assets & checksums
+        id: package
+        shell: bash
+        run: |
+          mkdir -p dist
+          VERSION="${{ steps.meta.outputs.version_name }}"
+          CODE="${{ steps.meta.outputs.version_code }}"
+          TAG="${{ steps.meta.outputs.tag }}"
+
+          if [ "${{ steps.signing.outputs.mode }}" = "release" ]; then
+            SRC_APK="app/build/outputs/apk/release/app-release.apk"
+            OUT_APK="vlessok-${VERSION}-release.apk"
+            BUILD_NOTE="Релизная сборка с оптимизацией R8 и сжатием ресурсов."
+          else
+            SRC_APK="app/build/outputs/apk/debug/app-debug.apk"
+            OUT_APK="vlessok-${VERSION}-universal.apk"
+            BUILD_NOTE="Универсальный подписанный APK (совместим с обновлениями поверх предыдущих сборок vlessok)."
+          fi
+
+          cp "$SRC_APK" "dist/${OUT_APK}"
+          (cd dist && sha256sum "${OUT_APK}" > SHA256SUMS.txt)
+          APK_SIZE=$(du -h "dist/${OUT_APK}" | cut -f1)
+          APK_SHA=$(cut -d' ' -f1 dist/SHA256SUMS.txt)
+
+          cat <<EOF > dist/RELEASE_NOTES.md
+          ## vlessok ${TAG} (build ${CODE})
+
+          ${BUILD_NOTE}
+
+          ### Встроенные ядра
+          - **Xray-core** \`v26.11.9\` (\`arm64-v8a\`, \`x86_64\`) — VLESS XHTTP / SplitHTTP, REALITY, \`pqv\` (\`mldsa65Verify\`), VLESS \`encryption\`
+          - **sing-box** \`v1.14.8\` (\`arm64-v8a\`, \`armeabi-v7a\`, \`x86_64\`, \`x86\`) — Hysteria 2 (QUIC, Port Hopping, Salamander), VLESS TCP / WS / gRPC / HTTPUpgrade
+
+          ### Файл и проверка целостности
+          - **APK:** \`${OUT_APK}\` (${APK_SIZE})
+          - **SHA-256:** \`${APK_SHA}\`
+
+          Подробный список изменений доступен в [docs/changelog.md](docs/changelog.md).
+          EOF
+
+          echo "apk_path=dist/${OUT_APK}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vlessok-${{ steps.meta.outputs.version_name }}-apk
+          path: |
+            ${{ steps.package.outputs.apk_path }}
+            dist/SHA256SUMS.txt
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: "vlessok ${{ steps.meta.outputs.tag }}"
+          body_path: dist/RELEASE_NOTES.md
+          prerelease: ${{ inputs.prerelease == true }}
+          make_latest: ${{ inputs.prerelease != true }}
+          files: |
+            ${{ steps.package.outputs.apk_path }}
+            dist/SHA256SUMS.txt
