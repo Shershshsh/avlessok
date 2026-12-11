@@ -7,7 +7,7 @@
 ## Основные возможности
 
 - **Два актуальных ядра в одном приложении**:
-  - **Xray-core** (`v26.11.9`) — используется для VLESS-транспортов **XHTTP / SplitHTTP** (`mode`: `auto`, `packet-up`, `stream-up`, `stream-one`, включая `extra` и `spiderX`).
+  - **Xray-core** (`v26.11.9`) — используется для VLESS-транспортов **XHTTP / SplitHTTP** (`mode`: `auto`, `packet-up`, `stream-up`, `stream-one`, включая `extra` и `spiderX`), а также постквантовых профилей VLESS (`pqv` / `mldsa65Verify`, VLESS `encryption`).
   - **sing-box** (`v1.14.8`) — используется для **Hysteria 2** (QUIC, Port Hopping `mport`/`server_ports`, обфускация `salamander`, лимиты `up_mbps`/`down_mbps`) и VLESS-транспортов `TCP` (включая `xtls-rprx-vision`), `WebSocket`, `gRPC` и `HTTPUpgrade`.
 - **Подписки и Deep-link импорт**:
   - Полноценное управление подписками: сохранение в Room (`subscriptions`), парсинг заголовков `subscription-userinfo` (шкала использованного/общего трафика и дата истечения) и `profile-title` (включая `base64:`), обновление по одной или кнопкой «Обновить все» с сохранением ручных профилей и активного сервера.
@@ -18,21 +18,21 @@
   - Опциональный **автозапуск VPN после перезагрузки** (`BootReceiver`, `RECEIVE_BOOT_COMPLETED`) с безопасным фоллбэком на уведомление быстрого подключения на Android 14/15.
   - Быстрый переход в системный **Always-on VPN** (`Settings.ACTION_VPN_SETTINGS`).
 - **Безопасность и защита от утечек**:
-  - Поддержка **XTLS Reality** (`pbk`, `sid`, `sni`, `fp`, `spx`), классического **TLS** (`alpn`, `allowInsecure`) и **Hysteria 2 QUIC TLS**.
+  - Поддержка **XTLS Reality** (`pbk`, `sid`, `sni`, `fp`, `spx`, `pqv` / `mldsa65Verify`), постквантового шифрования VLESS (`encryption`), классического **TLS** (`alpn`, `allowInsecure`) и **Hysteria 2 QUIC TLS**.
   - Шифрование чувствительных полей (`uuid`/пароль, `pbk`, `obfsPassword`) локально через **Android Keystore (AES-GCM)**.
-  - **DNS Leak Protection**: маршрутизация DNS проксируемого трафика через DoH (`https://1.1.1.1/dns-query`, `https://8.8.8.8/dns-query`).
+  - **DNS Leak Protection**: маршрутизация DNS проксируемого трафика через DoH (`https://1.1.1.1/dns-query`, `https://8.8.8.8/dns-query`) с верхнеуровневым тегом `dns.tag = "dns-remote"` в Xray и привязкой `hosts-dns` в `sing-box`.
   - **IPv6 Leak Guard**: перехват и блокировка IPv6 (`::/0`) внутри TUN-интерфейса и ядра.
-- **Гибкое разделение трафика (Split Tunneling) и адаптивный MTU**:
-  - Режимы **RULE** (по правилам) и **GLOBAL** (весь трафик); правила по **доменам**, **IP/CIDR**, **Geosite**, **GeoIP** и **приложениям (Per-App VPN)** с детерминированным приоритетом (`BLOCK` → `DIRECT` → `PROXY`).
+- **Гибкое разделение трафика (Split Tunneling), диагностика и адаптивный MTU**:
+  - Режимы **RULE** (по правилам) и **GLOBAL** (весь трафик); правила по **доменам**, **IP/CIDR** (включая подсети DC Telegram), **Geosite**, **GeoIP** и **приложениям (Per-App VPN)** с детерминированным приоритетом (`BLOCK` → `DIRECT` → `PROXY`).
   - **Автоопределение MTU** (`MtuDetector`) по активной сети (Wi-Fi / 4G/5G / Ethernet / вложенный VPN) и ручной выбор (`1280` / `1380` / `1420` / `1500`).
-  - Живая телеметрия скорости/трафика, сквозной пинг и Exit IP через `probe-in` (`127.0.0.1:20809`), экспорт JSON-диагностики.
+  - Живая телеметрия скорости/трафика, сквозной пинг и Exit IP через `probe-in` (`127.0.0.1:20809`), детектор сбоев рукопожатия (`TunnelHealthMonitor`) с предупреждением на главном экране и экспорт JSON-диагностики.
 
 ## Сборка, R8 и мультиархитектурность (Multi-ABI)
 
 Задача `preBuild` в `app/build.gradle.kts` автоматически загружает и распаковывает нативные бинарные файлы ядер в `app/src/main/jniLibs/<abi>/`:
 
 - `arm64-v8a`, `x86_64`: `libsing-box.so` (`v1.14.8`) + `libxray.so` (`v26.11.9`)
-- `armeabi-v7a`, `x86`: `libsing-box.so` (`v1.14.8`) (для `Xray-core v26.11.9` в официальных релизах XTLS публикуются `arm64-v8a` и `amd64/x86_64`; версионный трекинг выполняется через `app/.core-versions/`)
+- `armeabi-v7a`, `x86`: `libsing-box.so` (`v1.14.8`) (для `Xray-core v26.11.9` в официальных релизах XTLS публикуются `arm64-v8a` и `amd64/x86_64`; целостность и актуальность бинарников проверяется при сборке по SHA-256 и встроенным маркерам версии в `app/.core-versions/`)
 
 В `release`-сборке включены **R8-минификация (`isMinifyEnabled = true`)** и **сжатие ресурсов (`isShrinkResources = true`)** с правилами `app/proguard-rules.pro` для сохранения JNI-моста `hevtunnel`, Room и компонентов манифеста.
 
@@ -57,6 +57,6 @@
 
 ## Документация проекта
 
-- [Архитектура приложения](docs/architecture.md) — слои MVVM, Room v6, DataStore, Keystore, `BootReceiver` и жизненный цикл `VlessVpnService`.
+- [Архитектура приложения](docs/architecture.md) — слои MVVM, Room v7, DataStore, Keystore, `TunnelHealthMonitor`, `BootReceiver` и жизненный цикл `VlessVpnService`.
 - [Ядра и генерация конфигураций](docs/cores-and-configs.md) — выбор `Xray-core` / `sing-box`, Hysteria 2 + VLESS XHTTP, порты `20808`/`20809`, Per-App VPN и DNS/IPv6-защита.
 - [Журнал изменений](docs/changelog.md) — история релизов, исправлений и обновлений.

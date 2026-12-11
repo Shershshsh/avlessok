@@ -49,6 +49,7 @@ class VpnViewModel(
     val tunFd: StateFlow<Int> = VlessVpnService.tunFd
     val activeMtu: StateFlow<Int> = VlessVpnService.activeMtu
     val activeMtuSummary: StateFlow<String> = VlessVpnService.activeMtuSummary
+    val tunnelHealthWarning: StateFlow<com.example.vpn.TunnelHealthWarning?> = VlessVpnService.tunnelHealthWarning
 
     // Database Reactive Streams
     val allProfiles: StateFlow<List<VlessProfile>> = profileRepository.allProfiles
@@ -180,8 +181,8 @@ class VpnViewModel(
                         _latencyMs.value = null
                         _exitIpInfo.value = null
                     } else if (state == VlessVpnService.ConnectionStatus.CONNECTED) {
-                        measureLatency()
-                        checkExitIp(delayBeforeMs = 800L)
+                        measureLatency(delayBeforeMs = 450L, retryOnFailure = true)
+                        checkExitIp(delayBeforeMs = 900L)
                     } else if (state == VlessVpnService.ConnectionStatus.DISCONNECTED) {
                         _exitIpInfo.value = null
                         measureLatency()
@@ -190,23 +191,54 @@ class VpnViewModel(
         }
     }
 
-    fun measureLatency() {
+    fun measureLatency(delayBeforeMs: Long = 0L, retryOnFailure: Boolean = false) {
         val target = activeProfile.value ?: selectedProfile.value ?: return
         pingJob?.cancel()
         pingJob = viewModelScope.launch {
             _isPinging.value = true
+            if (delayBeforeMs > 0L) delay(delayBeforeMs)
             val isConnected = vpnState.value == VlessVpnService.ConnectionStatus.CONNECTED
-            val result = LatencyChecker.measureLatency(
+            var result = LatencyChecker.measureLatency(
                 serverHost = target.server,
                 serverPort = target.port,
-                isVpnConnected = isConnected
+                isVpnConnected = isConnected,
+                isUdpProtocol = target.isHysteria2
             )
+            if (result == null && retryOnFailure && isConnected && vpnState.value == VlessVpnService.ConnectionStatus.CONNECTED) {
+                delay(800L)
+                if (vpnState.value == VlessVpnService.ConnectionStatus.CONNECTED) {
+                    result = LatencyChecker.measureLatency(
+                        serverHost = target.server,
+                        serverPort = target.port,
+                        isVpnConnected = true,
+                        isUdpProtocol = target.isHysteria2
+                    )
+                }
+            }
             _latencyMs.value = result
             _isPinging.value = false
-            if (isConnected && result == null) {
-                VpnLogger.log("Предупреждение: тестовый запрос через прокси не прошёл — трафик через сервер не отвечает. Проверьте журнал в «Диагностика».")
+            if (isConnected) {
+                if (result != null) {
+                    VlessVpnService.clearTunnelHealthWarning()
+                } else {
+                    VpnLogger.log("Предупреждение: тестовый запрос через прокси не прошёл — трафик через сервер не отвечает. Проверьте журнал в «Диагностика».")
+                    if (VlessVpnService.tunnelHealthWarning.value == null) {
+                        VlessVpnService.reportTunnelHealthWarning(
+                            com.example.vpn.TunnelHealthWarning(
+                                code = com.example.vpn.TunnelWarningCode.SERVER_UNREACHABLE,
+                                title = "Туннель не пропускает трафик",
+                                message = "Проверка пинга через VPN не получила ответа. Откройте «Диагностика» или переподключитесь."
+                            )
+                        )
+                    }
+                }
             }
         }
+    }
+
+    fun reconnectVpn() {
+        VlessVpnService.clearTunnelHealthWarning()
+        restartVpnIfActive(immediate = true, reason = "повторное подключение")
     }
 
     fun checkExitIp(delayBeforeMs: Long = 0L, userInitiated: Boolean = false) {
@@ -228,6 +260,7 @@ class VpnViewModel(
             _exitIpInfo.value = info
             _isCheckingIp.value = false
             if (info != null) {
+                VlessVpnService.clearTunnelHealthWarning()
                 val cc = if (info.countryCode.isNotEmpty()) " (${info.countryCode})" else ""
                 VpnLogger.log("Внешний IP: ${info.ip}$cc")
                 if (userInitiated) {
@@ -253,8 +286,12 @@ class VpnViewModel(
                 profiles.map { prof ->
                     async(Dispatchers.IO) {
                         semaphore.withPermit {
-                            // Hysteria 2 runs over UDP/QUIC; attempt TCP probe on server port as a reachability hint
-                            prof.id to LatencyChecker.measureDirectTcp(prof.server, prof.port, timeoutMs = 2500)
+                            prof.id to LatencyChecker.measureDirectTcp(
+                                host = prof.server,
+                                port = prof.port,
+                                timeoutMs = 2500,
+                                isUdpProtocol = prof.isHysteria2
+                            )
                         }
                     }
                 }.awaitAll().toMap()
@@ -550,7 +587,9 @@ class VpnViewModel(
         obfsPassword: String = original.obfsPassword,
         upMbps: Int = original.upMbps,
         downMbps: Int = original.downMbps,
-        mport: String = original.mport
+        mport: String = original.mport,
+        encryption: String = original.encryption,
+        pqv: String = original.pqv
     ) {
         val cleanProtocol = if (protocol.equals(VlessProfile.PROTOCOL_HYSTERIA2, ignoreCase = true)) {
             VlessProfile.PROTOCOL_HYSTERIA2
@@ -628,7 +667,9 @@ class VpnViewModel(
                 obfsPasswordStr = cleanObfsPassword,
                 upMbps = upMbps.coerceIn(0, 10_000),
                 downMbps = downMbps.coerceIn(0, 10_000),
-                mport = mport.trim()
+                mport = mport.trim(),
+                encryption = if (isHy2) "none" else encryption.trim().ifEmpty { "none" },
+                pqv = if (!isHy2 && cleanSecurity == "reality") pqv.trim() else ""
             ).copy(id = original.id)
 
             profileRepository.update(updated)
@@ -727,7 +768,24 @@ class VpnViewModel(
                     restartVpnIfActive(immediate = false, reason = "отключение пресета")
                 }
             } else {
-                val installedSet = _rawInstalledApps.value.map { it.packageName }.toSet()
+                val installedSet = buildSet {
+                    addAll(_rawInstalledApps.value.map { it.packageName })
+                    val pm = getApplication<Application>().packageManager
+                    for (pkg in preset.candidatePackages) {
+                        val exists = try {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                pm.getApplicationInfo(pkg, android.content.pm.PackageManager.ApplicationInfoFlags.of(0))
+                            } else {
+                                @Suppress("DEPRECATION")
+                                pm.getApplicationInfo(pkg, 0)
+                            }
+                            true
+                        } catch (_: Exception) {
+                            false
+                        }
+                        if (exists) add(pkg)
+                    }
+                }
                 val specs = RulePresetEngine.resolveRules(preset, installedSet)
                 for (spec in specs) {
                     routingRepository.insertRuleWithNormalization(spec.type, spec.value, spec.action)

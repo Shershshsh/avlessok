@@ -73,6 +73,7 @@ fun DashboardScreen(
     val singBoxOutputLog by viewModel.singBoxOutputLog.collectAsStateWithLifecycle()
     val singBoxVersion by viewModel.singBoxVersion.collectAsStateWithLifecycle()
     val activeMtuSummary by viewModel.activeMtuSummary.collectAsStateWithLifecycle()
+    val tunnelHealthWarning by viewModel.tunnelHealthWarning.collectAsStateWithLifecycle()
 
     var isDropdownExpanded by remember { mutableStateOf(false) }
     var isDebugExpanded by rememberSaveable { mutableStateOf(false) }
@@ -164,6 +165,18 @@ fun DashboardScreen(
                         color = statusFg
                     )
                 }
+            }
+        }
+
+        // 1b. Real-time Tunnel Handshake / Health Warning Banner (shown when core rejects or stalls while connected)
+        val activeWarning = tunnelHealthWarning
+        AnimatedVisibility(visible = vpnState == VlessVpnService.ConnectionStatus.CONNECTED && activeWarning != null) {
+            if (activeWarning != null) {
+                TunnelHealthWarningCard(
+                    warning = activeWarning,
+                    onReconnect = { viewModel.reconnectVpn() },
+                    onOpenDiagnostics = { isDebugExpanded = true }
+                )
             }
         }
 

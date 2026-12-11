@@ -4,12 +4,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
 import java.io.OutputStream
+import java.net.ConnectException
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.charset.StandardCharsets
 
 /**
- * Measures direct TCP latency, end-to-end SOCKS5 tunnel round-trip latency, and external exit IP.
+ * Measures direct TCP/UDP-host latency, end-to-end SOCKS5 tunnel round-trip latency, and external exit IP.
  */
 object LatencyChecker {
 
@@ -17,43 +20,90 @@ object LatencyChecker {
         serverHost: String,
         serverPort: Int,
         isVpnConnected: Boolean,
-        localProxyPort: Int = 20809
+        localProxyPort: Int = 20809,
+        isUdpProtocol: Boolean = false
     ): Long? = withContext(Dispatchers.IO) {
         if (isVpnConnected) {
             measureViaSocks5(localProxyPort)
         } else {
-            measureDirectTcp(serverHost, serverPort)
+            measureDirectTcp(serverHost, serverPort, isUdpProtocol = isUdpProtocol)
         }
     }
 
-    fun measureDirectTcp(host: String, port: Int, timeoutMs: Int = 3000): Long? {
+    fun measureDirectTcp(
+        host: String,
+        port: Int,
+        timeoutMs: Int = 3000,
+        isUdpProtocol: Boolean = false
+    ): Long? {
         if (host.isBlank() || port !in 1..65535) return null
+        val resolvedAddr = resolvePreferredAddress(host) ?: return null
         val socket = Socket()
+        val start = System.nanoTime()
         return try {
-            val start = System.nanoTime()
-            socket.connect(InetSocketAddress(host, port), timeoutMs)
+            socket.connect(InetSocketAddress(resolvedAddr, port), timeoutMs)
             val elapsedMs = (System.nanoTime() - start) / 1_000_000L
             elapsedMs.coerceAtLeast(1L)
+        } catch (e: ConnectException) {
+            // For UDP-only protocols (e.g. Hysteria 2), an immediate TCP RST (ECONNREFUSED)
+            // still proves the server IP is reachable and reflects true network RTT.
+            val elapsedMs = (System.nanoTime() - start) / 1_000_000L
+            val msg = e.message.orEmpty()
+            if (isUdpProtocol && (msg.contains("ECONNREFUSED", ignoreCase = true) || msg.contains("refused", ignoreCase = true))) {
+                elapsedMs.coerceAtLeast(1L)
+            } else {
+                null
+            }
         } catch (_: Exception) {
-            null
+            if (isUdpProtocol) {
+                try {
+                    val reachStart = System.nanoTime()
+                    if (resolvedAddr.isReachable(timeoutMs.coerceAtMost(2000))) {
+                        ((System.nanoTime() - reachStart) / 1_000_000L).coerceAtLeast(1L)
+                    } else {
+                        null
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+            } else {
+                null
+            }
         } finally {
             closeQuietly(socket)
         }
     }
 
+    private fun resolvePreferredAddress(host: String): InetAddress? {
+        return try {
+            val all = InetAddress.getAllByName(host)
+            all.firstOrNull { it is Inet4Address } ?: all.firstOrNull()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     /**
-     * Performs a lightweight SOCKS5 CONNECT + HTTP HEAD /generate_204 check via local probe inbound,
-     * falling back to a secondary probe host if the primary endpoint does not answer.
+     * Performs a lightweight SOCKS5 CONNECT + HTTP GET /generate_204 check via local probe inbound,
+     * falling back across multiple reliable endpoints (including a direct IPv4 target requiring zero DNS).
      */
     fun measureViaSocks5(
         proxyPort: Int = 20809,
-        targetHost: String = "cp.cloudflare.com",
+        targetHost: String = "connectivitycheck.gstatic.com",
         targetPort: Int = 80,
-        timeoutMs: Int = 4000
+        timeoutMs: Int = 5000
     ): Long? {
-        measureSingleSocks5Probe(proxyPort, targetHost, targetPort, timeoutMs)?.let { return it }
-        if (!targetHost.equals("connectivitycheck.gstatic.com", ignoreCase = true)) {
-            return measureSingleSocks5Probe(proxyPort, "connectivitycheck.gstatic.com", 80, timeoutMs)
+        val candidates = buildList {
+            add(Triple(targetHost, targetPort, "/generate_204"))
+            if (!targetHost.equals("cp.cloudflare.com", ignoreCase = true)) {
+                add(Triple("cp.cloudflare.com", 80, "/generate_204"))
+            }
+            if (!targetHost.equals("1.1.1.1", ignoreCase = true)) {
+                add(Triple("1.1.1.1", 80, "/cdn-cgi/trace"))
+            }
+        }
+        for ((host, port, path) in candidates) {
+            measureSingleSocks5Probe(proxyPort, host, port, path, timeoutMs)?.let { return it }
         }
         return null
     }
@@ -62,12 +112,14 @@ object LatencyChecker {
         proxyPort: Int,
         targetHost: String,
         targetPort: Int,
+        path: String,
         timeoutMs: Int
     ): Long? {
         val start = System.nanoTime()
         val conn = openSocks5TunnelSocket(proxyPort, targetHost, targetPort, timeoutMs) ?: return null
         return try {
-            val httpReq = "HEAD /generate_204 HTTP/1.1\r\nHost: $targetHost\r\nConnection: close\r\n\r\n"
+            val method = if (path == "/generate_204") "GET" else "HEAD"
+            val httpReq = "$method $path HTTP/1.1\r\nHost: $targetHost\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n"
             conn.out.write(httpReq.toByteArray(StandardCharsets.US_ASCII))
             conn.out.flush()
 
@@ -98,6 +150,13 @@ object LatencyChecker {
         fetchTraceHttpsViaSocks5(localProxyPort, timeoutMs)
             ?: fetchPlainIpViaSocks5(
                 proxyPort = localProxyPort,
+                host = "1.1.1.1",
+                path = "/cdn-cgi/trace",
+                timeoutMs = timeoutMs,
+                parser = ::parseCloudflareTrace
+            )
+            ?: fetchPlainIpViaSocks5(
+                proxyPort = localProxyPort,
                 host = "ip-api.com",
                 path = "/line/?fields=query,countryCode",
                 timeoutMs = timeoutMs,
@@ -125,7 +184,7 @@ object LatencyChecker {
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "vlessok/1.0")
+                setRequestProperty("User-Agent", "vlessok/1.1")
             }
             if (conn.responseCode in 200..299) {
                 val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
@@ -169,14 +228,27 @@ object LatencyChecker {
         val out: OutputStream
     )
 
+    private fun parseIpv4Bytes(host: String): ByteArray? {
+        val parts = host.split('.')
+        if (parts.size != 4) return null
+        val out = ByteArray(4)
+        for (i in 0..3) {
+            val num = parts[i].toIntOrNull() ?: return null
+            if (num !in 0..255) return null
+            out[i] = num.toByte()
+        }
+        return out
+    }
+
     private fun openSocks5TunnelSocket(
         proxyPort: Int,
         targetHost: String,
         targetPort: Int,
         timeoutMs: Int
     ): Socks5Connection? {
+        val ipv4Bytes = parseIpv4Bytes(targetHost)
         val hostBytes = targetHost.toByteArray(StandardCharsets.US_ASCII)
-        if (hostBytes.isEmpty() || hostBytes.size > 255) return null
+        if (ipv4Bytes == null && (hostBytes.isEmpty() || hostBytes.size > 255)) return null
 
         val socket = Socket()
         return try {
@@ -195,16 +267,29 @@ object LatencyChecker {
                 return null
             }
 
-            // SOCKS5 CONNECT request with domain name (ATYP = 0x03)
-            val req = ByteArray(4 + 1 + hostBytes.size + 2)
-            req[0] = 0x05
-            req[1] = 0x01
-            req[2] = 0x00
-            req[3] = 0x03
-            req[4] = hostBytes.size.toByte()
-            System.arraycopy(hostBytes, 0, req, 5, hostBytes.size)
-            req[5 + hostBytes.size] = ((targetPort shr 8) and 0xFF).toByte()
-            req[6 + hostBytes.size] = (targetPort and 0xFF).toByte()
+            // SOCKS5 CONNECT request: ATYP = 0x01 for IPv4 literal, ATYP = 0x03 for domain name
+            val req = if (ipv4Bytes != null) {
+                ByteArray(4 + 4 + 2).apply {
+                    this[0] = 0x05
+                    this[1] = 0x01
+                    this[2] = 0x00
+                    this[3] = 0x01
+                    System.arraycopy(ipv4Bytes, 0, this, 4, 4)
+                    this[8] = ((targetPort shr 8) and 0xFF).toByte()
+                    this[9] = (targetPort and 0xFF).toByte()
+                }
+            } else {
+                ByteArray(4 + 1 + hostBytes.size + 2).apply {
+                    this[0] = 0x05
+                    this[1] = 0x01
+                    this[2] = 0x00
+                    this[3] = 0x03
+                    this[4] = hostBytes.size.toByte()
+                    System.arraycopy(hostBytes, 0, this, 5, hostBytes.size)
+                    this[5 + hostBytes.size] = ((targetPort shr 8) and 0xFF).toByte()
+                    this[6 + hostBytes.size] = (targetPort and 0xFF).toByte()
+                }
+            }
             out.write(req)
             out.flush()
 

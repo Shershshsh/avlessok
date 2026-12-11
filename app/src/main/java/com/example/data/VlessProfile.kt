@@ -33,7 +33,9 @@ data class VlessProfile(
     val obfsPasswordEncrypted: String = "",
     val upMbps: Int = 0,
     val downMbps: Int = 0,
-    val mport: String = ""
+    val mport: String = "",
+    val encryption: String = "none",
+    val pqv: String = ""
 ) {
     val uuid: String
         get() = KeystoreManager.decrypt(uuidEncrypted)
@@ -51,7 +53,12 @@ data class VlessProfile(
         get() = protocol.equals(PROTOCOL_HYSTERIA2, ignoreCase = true)
 
     val usesXrayCore: Boolean
-        get() = !isHysteria2 && (type == "xhttp" || type == "splithttp")
+        get() = !isHysteria2 && (
+            type == "xhttp" ||
+                type == "splithttp" ||
+                pqv.isNotBlank() ||
+                (encryption.isNotBlank() && !encryption.equals("none", ignoreCase = true))
+            )
 
     val protocolBadge: String
         get() = if (isHysteria2) "HY2" else type.uppercase()
@@ -90,7 +97,9 @@ data class VlessProfile(
             obfsPasswordStr: String = "",
             upMbps: Int = 0,
             downMbps: Int = 0,
-            mport: String = ""
+            mport: String = "",
+            encryption: String = "none",
+            pqv: String = ""
         ): VlessProfile {
             val normalizedProtocol = if (protocol.equals(PROTOCOL_HYSTERIA2, ignoreCase = true)) {
                 PROTOCOL_HYSTERIA2
@@ -124,7 +133,9 @@ data class VlessProfile(
                 obfsPasswordEncrypted = if (obfsPasswordStr.isNotEmpty()) KeystoreManager.encrypt(obfsPasswordStr) else "",
                 upMbps = upMbps.coerceAtLeast(0),
                 downMbps = downMbps.coerceAtLeast(0),
-                mport = mport.trim()
+                mport = mport.trim(),
+                encryption = encryption.trim().ifEmpty { "none" },
+                pqv = pqv.trim()
             )
         }
     }

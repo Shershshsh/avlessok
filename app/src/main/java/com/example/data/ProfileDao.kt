@@ -63,15 +63,16 @@ interface ProfileDao {
         var exactMatchedId: Long? = null
         var endpointMatchedId: Long? = null
         var firstInsertedId: Long? = null
+        val prevSelected = if (wasSelectedFromThisSub) currentSelected else null
         for (raw in newProfiles) {
             val toInsert = raw.copy(id = 0, subscriptionId = subscriptionId, isSelected = false)
             val newId = insertProfile(toInsert)
             if (firstInsertedId == null) firstInsertedId = newId
-            if (wasSelectedFromThisSub && currentSelected != null) {
-                val sameEndpoint = raw.protocol == currentSelected.protocol &&
-                    raw.server.equals(currentSelected.server, ignoreCase = true) &&
-                    raw.port == currentSelected.port
-                if (sameEndpoint && raw.name == currentSelected.name && exactMatchedId == null) {
+            if (prevSelected != null) {
+                val sameEndpoint = raw.protocol == prevSelected.protocol &&
+                    raw.server.equals(prevSelected.server, ignoreCase = true) &&
+                    raw.port == prevSelected.port
+                if (sameEndpoint && raw.name == prevSelected.name && exactMatchedId == null) {
                     exactMatchedId = newId
                 } else if (sameEndpoint && endpointMatchedId == null) {
                     endpointMatchedId = newId

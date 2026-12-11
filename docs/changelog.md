@@ -9,10 +9,14 @@
   - Генерация Hysteria 2 outbound в `SingBoxConfigGenerator` (QUIC TLS без `utls`, автоматическая конвертация `mport` в `server_ports` + `hop_interval: "30s"`).
   - Переключатель протокола `VLESS` / `Hysteria 2` в редакторе профиля с валидацией пароля обфускации и бейджами `HY2` / `sing-box` / `Xray` на карточках и экране «Обзор».
   - Пароль обфускации `obfsPassword` и пароль авторизации шифруются через Android Keystore (AES-GCM).
-- **VLESS XHTTP / SplitHTTP**: полная совместимость сохранена и провалидирована на `Xray-core v26.11.9`.
+- **VLESS XHTTP / SplitHTTP и Xray 26 (`pqv`, `encryption`)**:
+  - Усилены Gradle-задачи `downloadXray` и `downloadSingBox`: обязательное удаление старого `.so` перед распаковкой, контроль SHA-256 и встроенных маркеров версии (`go1.27.` для `Xray 26.11.9`, `1.14.8` для `sing-box`), что полностью исключает попадание устаревшего бинарника `Xray 25.3.6` в сборку `arm64-v8a`.
+  - Добавлена полная поддержка новых параметров **Xray 26**: `pqv` (`realitySettings.mldsa65Verify`) и VLESS `encryption` в модели `VlessProfile` (Room `v7`, `MIGRATION_6_7`), `VlessUrlParser`, редакторе профилей и `XrayConfigGenerator`.
+  - Исправлена маршрутизация DNS и пинга: верхнеуровневый `dns.tag = "dns-remote"` с портовыми правилами (`443 -> proxy`, `53 -> direct`), `sniffing.routeOnly = true` в `XrayConfigGenerator`, привязка `hosts-dns` к `proxy.domain_resolver` и `action: "reject"` для IPv6 в `SingBoxConfigGenerator`, приоритет `probe-in` (индекс 0) и подсети DC Telegram (`149.154.160.0/20`, `91.108.4.0/22` и др.) в пресете Telegram.
+  - Добавлен детектор здоровья туннеля (`TunnelHealthMonitor`) с Material 3 карточкой предупреждения на экране «Обзор» при ошибках REALITY/TLS/авторизации или отсутствии ответа от сервера (кнопки «Переподключить» и «Диагностика», автоскрытие при успешном пинге/Exit IP).
 
 ### Управляемые подписки и Deep-links
-- **Хранение и обновление подписок (Room `v6`, `MIGRATION_5_6`)**:
+- **Хранение и обновление подписок (Room `v7`, `MIGRATION_5_6` → `MIGRATION_6_7`)**:
   - Новая сущность `Subscription` (`subscriptions`), `SubscriptionDao` и `SubscriptionRepository`.
   - Разбор заголовков `subscription-userinfo` (`upload`, `download`, `total`, `expire`) и `profile-title` (включая `base64:` и URL-кодирование) с актуальным `User-Agent: vlessok/1.1.0`.
   - Карточки подписок на экране «Профили» со счётчиком узлов, индикатором расхода трафика, датой истечения, обновлением одной подписки или всех сразу («Подписки») и удалением без потери ручных профилей.
@@ -22,11 +26,11 @@
 ### Системная интеграция и оптимизация релиза
 - **Плитка в шторке в 1 тап**: кнопка «Добавить» в разделе «Системная интеграция» вызывает `StatusBarManager.requestAddTileService` на Android 13+ (с диалогом-подсказкой для Android 8–12).
 - **Автозапуск после перезагрузки и Always-on VPN**: добавлены `BootReceiver` (`BOOT_COMPLETED`, `MY_PACKAGE_REPLACED`), настройка `autoConnectOnBoot` в DataStore (с безопасным уведомлением быстрого подключения при ограничении FGS на Android 14/15) и быстрый переход в системный Always-on VPN.
-- **R8-оптимизация релиза**: включены `isMinifyEnabled = true` и `isShrinkResources = true` в `release` + настроены правила `app/proguard-rules.pro` (проверено задачей `:app:minifyReleaseWithR8`).
+- **R8-оптимизация релиза**: включены `isMinifyEnabled = true` и `isShrinkResources = true` в `release` + настроены правила `app/proguard-rules.pro` (включая явное сохранение `org.amnezia.awg.hevtunnel.**` для JNI-моста `tun2socks`, проверено задачей `:app:minifyReleaseWithR8`).
 
 ### Проверка качества
-- Тестовая база расширена до **47 тестов** (JVM + Robolectric + Compose UI), включая Hysteria 2, подписки, deep-links, плитку шторки и автозапуск.
-- Все **148** конфигураций матрицы проверены реальными бинарниками **`sing-box v1.14.8`** (100/100, 0 ошибок, 0 предупреждений) и **`Xray-core v26.11.9`** (48/48, 0 ошибок).
+- Тестовая база расширена до **49 тестов** (JVM + Robolectric + Compose UI), включая Hysteria 2, Xray 26 (`pqv`/`encryption`), `TunnelHealthClassifier`, пресет Telegram с IPv4 DC CIDR, подписки, deep-links, плитку шторки и автозапуск.
+- Все **150** конфигураций матрицы проверены реальными бинарниками **`sing-box v1.14.8`** (101/101, 0 ошибок, 0 предупреждений) и **`Xray-core v26.11.9`** (49/49, 0 ошибок).
 
 ## 2026-12 (r3) — Стресс-тестирование, автоопределение MTU, защита маршрутизации и полировка UX
 

@@ -32,11 +32,37 @@ enum class RulePreset(
         candidatePackages = listOf(
             "org.telegram.messenger",
             "org.telegram.messenger.web",
+            "org.telegram.messenger.beta",
             "org.thunderdog.challegram",
             "tw.nekomimi.nekogram",
-            "uz.unnarsx.cherrygram"
+            "uz.unnarsx.cherrygram",
+            "com.exteragram.messenger",
+            "com.radolyn.ayugram",
+            "org.telegram.plus",
+            "xyz.nextalone.nagram",
+            "nekox.messenger",
+            "org.vidogram.messenger"
         ),
-        domains = listOf("t.me", "telegram.org", "tdesktop.com")
+        domains = listOf(
+            "t.me",
+            "telegram.org",
+            "tdesktop.com",
+            "telesco.pe",
+            "tg.dev",
+            "telegra.ph",
+            "cdn-telegram.org",
+            // Official Telegram DC IPv4 CIDRs (MTProto connects directly by IP without DNS/SNI)
+            "91.108.4.0/22",
+            "91.108.8.0/22",
+            "91.108.12.0/22",
+            "91.108.16.0/22",
+            "91.108.20.0/22",
+            "91.108.56.0/22",
+            "91.105.192.0/23",
+            "149.154.160.0/20",
+            "185.76.151.0/24",
+            "95.161.64.0/20"
+        )
     ),
     AI_SERVICES(
         title = "ChatGPT / AI",

@@ -5,6 +5,7 @@
 -renamesourcefileattribute SourceFile
 
 # Keep all native JNI methods (hevtunnel / hev-socks5-tunnel)
+-keep class org.amnezia.awg.hevtunnel.** { *; }
 -keep class com.zaneschepke.** { *; }
 -keep class hev.htproxy.** { *; }
 -keepclasseswithmembernames,includedescriptorclasses class * {

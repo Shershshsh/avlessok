@@ -50,7 +50,9 @@ data class ProfileEditForm(
     val obfsPassword: String = "",
     val upMbps: Int = 0,
     val downMbps: Int = 0,
-    val mport: String = ""
+    val mport: String = "",
+    val encryption: String = "none",
+    val pqv: String = ""
 )
 
 @Composable
@@ -205,6 +207,8 @@ fun EditProfileDialog(
     var upMbpsStr by remember(profile) { mutableStateOf(if (profile.upMbps > 0) profile.upMbps.toString() else "") }
     var downMbpsStr by remember(profile) { mutableStateOf(if (profile.downMbps > 0) profile.downMbps.toString() else "") }
     var mport by remember(profile) { mutableStateOf(profile.mport) }
+    var encryption by remember(profile) { mutableStateOf(profile.encryption.ifEmpty { "none" }) }
+    var pqv by remember(profile) { mutableStateOf(profile.pqv) }
 
     val isHysteria2 = protocol == VlessProfile.PROTOCOL_HYSTERIA2
     val isXhttp = !isHysteria2 && (type == "xhttp" || type == "splithttp")
@@ -569,8 +573,24 @@ fun EditProfileDialog(
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth().testTag("edit_profile_spx")
                             )
+                            OutlinedTextField(
+                                value = pqv,
+                                onValueChange = { pqv = it },
+                                label = { Text("ML-DSA-65 Verify / pqv (опционально)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("edit_profile_pqv")
+                            )
                         }
                     }
+
+                    OutlinedTextField(
+                        value = encryption,
+                        onValueChange = { encryption = it },
+                        label = { Text("VLESS Encryption (обычно none)") },
+                        placeholder = { Text("none") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("edit_profile_encryption")
+                    )
 
                     if (security == "tls") {
                         Row(
@@ -618,7 +638,9 @@ fun EditProfileDialog(
                                 obfsPassword = if (isHysteria2 && obfsType == "salamander") obfsPassword else "",
                                 upMbps = if (isHysteria2) upMbpsStr.toIntOrNull() ?: 0 else 0,
                                 downMbps = if (isHysteria2) downMbpsStr.toIntOrNull() ?: 0 else 0,
-                                mport = if (isHysteria2) mport.trim() else ""
+                                mport = if (isHysteria2) mport.trim() else "",
+                                encryption = if (isHysteria2) "none" else encryption.trim().ifEmpty { "none" },
+                                pqv = if (!isHysteria2 && security == "reality") pqv.trim() else ""
                             )
                         )
                     }

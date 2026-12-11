@@ -83,6 +83,9 @@ class VlessVpnService : VpnService() {
         private val _lastError = MutableStateFlow<String?>(null)
         val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
+        private val _tunnelHealthWarning = MutableStateFlow<TunnelHealthWarning?>(null)
+        val tunnelHealthWarning: StateFlow<TunnelHealthWarning?> = _tunnelHealthWarning.asStateFlow()
+
         // Diagnostics fields
         val lastGeneratedConfig = MutableStateFlow("")
         val singBoxPid = MutableStateFlow(-1)
@@ -104,6 +107,14 @@ class VlessVpnService : VpnService() {
 
         fun clearLastError() {
             _lastError.value = null
+        }
+
+        fun clearTunnelHealthWarning() {
+            _tunnelHealthWarning.value = null
+        }
+
+        fun reportTunnelHealthWarning(warning: TunnelHealthWarning) {
+            _tunnelHealthWarning.value = warning
         }
 
         internal fun stripAnsiCodes(text: String): String {
@@ -214,6 +225,7 @@ class VlessVpnService : VpnService() {
 
         isIntentionalStop = false
         _lastError.value = null
+        _tunnelHealthWarning.value = null
         _vpnState.value = ConnectionStatus.CONNECTING
         VlessTileService.requestTileUpdate(applicationContext)
 
@@ -283,6 +295,11 @@ class VlessVpnService : VpnService() {
             }
             val effectivePerAppProxy = isRuleMode && installedProxyApps.isNotEmpty()
 
+            val localDnsIp = detectUnderlyingIpv4Dns()
+            if (localDnsIp.isNotEmpty()) {
+                VpnLogger.log("Локальный DNS сети: $localDnsIp")
+            }
+
             // 3. Prepare assets & generate core JSON config
             val xrayAssetDir = if (useXray) prepareXrayGeoAssets() else null
             val hasGeoAssets = xrayAssetDir != null &&
@@ -298,7 +315,8 @@ class VlessVpnService : VpnService() {
                     blockIpv6 = blockIpv6,
                     serverIp = serverIp,
                     hasGeoAssets = hasGeoAssets,
-                    effectivePerAppProxy = effectivePerAppProxy
+                    effectivePerAppProxy = effectivePerAppProxy,
+                    localDnsIp = localDnsIp
                 )
             } else {
                 SingBoxConfigGenerator.generate(
@@ -308,7 +326,8 @@ class VlessVpnService : VpnService() {
                     dnsLeakProtection = dnsLeak,
                     blockIpv6 = blockIpv6,
                     serverIp = serverIp,
-                    effectivePerAppProxy = effectivePerAppProxy
+                    effectivePerAppProxy = effectivePerAppProxy,
+                    localDnsIp = localDnsIp
                 )
             }
             lastGeneratedConfig.value = configJson
@@ -432,6 +451,36 @@ class VlessVpnService : VpnService() {
             VpnLogger.log("ОШИБКА: $msg")
             _lastError.value = msg
             stopVpnInternal(stopServiceAfter = true)
+        }
+    }
+
+    private fun detectUnderlyingIpv4Dns(): String {
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return ""
+            val activeNet = cm.activeNetwork
+            val candidates = buildList {
+                if (activeNet != null) add(activeNet)
+                @Suppress("DEPRECATION")
+                cm.allNetworks.forEach { if (it != activeNet) add(it) }
+            }
+            for (net in candidates) {
+                val caps = cm.getNetworkCapabilities(net) ?: continue
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
+                val linkProps = cm.getLinkProperties(net) ?: continue
+                val ipv4Dns = linkProps.dnsServers
+                    .filterIsInstance<java.net.Inet4Address>()
+                    .mapNotNull { it.hostAddress }
+                    .firstOrNull { ip ->
+                        !ip.startsWith("127.") && !ip.startsWith("0.") && !ip.startsWith("169.254.")
+                    }
+                if (!ipv4Dns.isNullOrBlank()) {
+                    return ipv4Dns
+                }
+            }
+            ""
+        } catch (_: Exception) {
+            ""
         }
     }
 
@@ -702,6 +751,9 @@ class VlessVpnService : VpnService() {
                                 singBoxOutputLog.update { current ->
                                     (current + cleanLine).takeLast(80)
                                 }
+                                TunnelHealthClassifier.classifyLogLine(cleanLine)?.let { warning ->
+                                    _tunnelHealthWarning.value = warning
+                                }
                             }
                         }
                     }
@@ -783,6 +835,7 @@ class VlessVpnService : VpnService() {
         tunFd.value = -1
 
         _activeProfile.value = null
+        _tunnelHealthWarning.value = null
         _vpnState.value = ConnectionStatus.DISCONNECTED
         VlessTileService.requestTileUpdate(applicationContext)
         VpnLogger.log("VPN успешно отключён.")
@@ -877,6 +930,7 @@ class VlessVpnService : VpnService() {
         } catch (_: Exception) {
         }
         _activeProfile.value = null
+        _tunnelHealthWarning.value = null
         _vpnState.value = ConnectionStatus.DISCONNECTED
         VlessTileService.requestTileUpdate(applicationContext)
         serviceScope.cancel()

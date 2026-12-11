@@ -200,13 +200,12 @@ class UiAndViewModelRobolectricTest {
         assertEquals("UseIPv4", directOutbound.getJSONObject("sockopt").getString("domainStrategy"))
         assertFalse(directOutbound.getJSONObject("settings").has("domainStrategy"))
 
+        assertEquals("dns-remote", root.getJSONObject("dns").getString("tag"))
+
         val rules = root.getJSONObject("routing").getJSONArray("rules")
-        val ruleInboundTags = (0 until rules.length()).flatMap { idx ->
-            val arr = rules.getJSONObject(idx).optJSONArray("inboundTag")
-            if (arr != null) (0 until arr.length()).map { arr.getString(it) } else emptyList()
-        }
-        assertTrue(ruleInboundTags.contains("dns-bootstrap"))
-        assertTrue(ruleInboundTags.contains("dns-remote"))
+        val ruleObjs = (0 until rules.length()).map { rules.getJSONObject(it) }
+        assertTrue(ruleObjs.any { it.optJSONArray("inboundTag")?.optString(0) == "dns-remote" && it.optString("port") == "443" && it.optString("outboundTag") == "proxy" })
+        assertTrue(ruleObjs.any { it.optJSONArray("inboundTag")?.optString(0) == "dns-remote" && it.optString("port") == "53" && it.optString("outboundTag") == "direct" })
     }
 
     @Test

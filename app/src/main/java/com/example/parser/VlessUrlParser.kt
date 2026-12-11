@@ -69,6 +69,8 @@ object VlessUrlParser {
             val xhttpMode = (params["mode"] ?: "auto").ifEmpty { "auto" }
             val spiderX = (params["spx"] ?: params["spiderx"] ?: "/").ifEmpty { "/" }
             val extra = params["extra"] ?: ""
+            val encryption = (params["encryption"] ?: "none").ifEmpty { "none" }
+            val pqv = params["pqv"] ?: params["mldsa65verify"] ?: ""
             val allowInsecure = isTruthy(params["allowinsecure"]) || isTruthy(params["insecure"])
 
             if (security == "reality" && pbk.isEmpty()) {
@@ -99,7 +101,9 @@ object VlessUrlParser {
                     xhttpMode = xhttpMode,
                     spiderX = spiderX,
                     extra = extra,
-                    protocol = VlessProfile.PROTOCOL_VLESS
+                    protocol = VlessProfile.PROTOCOL_VLESS,
+                    encryption = encryption,
+                    pqv = pqv
                 )
             )
         } catch (e: Exception) {
@@ -339,7 +343,7 @@ object VlessUrlParser {
         val params = linkedMapOf<String, String>()
         params["type"] = profile.type.ifEmpty { "tcp" }
         params["security"] = profile.security.ifEmpty { "none" }
-        params["encryption"] = "none"
+        params["encryption"] = profile.encryption.ifEmpty { "none" }
         if (profile.type == "xhttp" || profile.type == "splithttp") {
             params["mode"] = profile.xhttpMode.ifEmpty { "auto" }
             if (profile.extra.isNotEmpty()) params["extra"] = profile.extra
@@ -352,6 +356,7 @@ object VlessUrlParser {
         if (profile.security == "reality") {
             if (profile.pbk.isNotEmpty()) params["pbk"] = profile.pbk
             if (profile.sid.isNotEmpty()) params["sid"] = profile.sid
+            if (profile.pqv.isNotEmpty()) params["pqv"] = profile.pqv
             if (profile.spiderX.isNotEmpty() && profile.spiderX != "/") params["spx"] = profile.spiderX
         }
         if (profile.flow.isNotEmpty()) params["flow"] = profile.flow

@@ -1,6 +1,7 @@
 import java.net.URL
 import java.net.URI
 import java.net.HttpURLConnection
+import java.security.MessageDigest
 
 plugins {
   alias(libs.plugins.android.application)
@@ -138,6 +139,54 @@ tasks.register<Exec>("getLogs") {
     commandLine("adb", "logcat", "-d", "-t", "200")
 }
 
+fun sha256Hex(file: java.io.File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().buffered().use { input ->
+        val buf = ByteArray(64 * 1024)
+        var read = input.read(buf)
+        while (read > 0) {
+            digest.update(buf, 0, read)
+            read = input.read(buf)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+fun binaryContainsAscii(file: java.io.File, needle: String): Boolean {
+    if (!file.exists()) return false
+    val target = needle.toByteArray(Charsets.US_ASCII)
+    if (target.isEmpty()) return true
+    val buf = ByteArray(256 * 1024)
+    val overlap = target.size - 1
+    var carry = ByteArray(0)
+    file.inputStream().buffered().use { input ->
+        while (true) {
+            val read = input.read(buf)
+            if (read <= 0) break
+            val combined = ByteArray(carry.size + read)
+            System.arraycopy(carry, 0, combined, 0, carry.size)
+            System.arraycopy(buf, 0, combined, carry.size, read)
+            val limit = combined.size - target.size
+            for (i in 0..limit) {
+                var matched = true
+                for (j in target.indices) {
+                    if (combined[i + j] != target[j]) {
+                        matched = false
+                        break
+                    }
+                }
+                if (matched) return true
+            }
+            carry = if (overlap > 0 && combined.size >= overlap) {
+                combined.copyOfRange(combined.size - overlap, combined.size)
+            } else {
+                combined
+            }
+        }
+    }
+    return false
+}
+
 tasks.register("downloadSingBox") {
     notCompatibleWithConfigurationCache("Uses non-serializable Gradle script references and downloads external assets.")
     doLast {
@@ -156,7 +205,13 @@ tasks.register("downloadSingBox") {
             val destFile = file("build/tmp/sing-box-$version-$singBoxArch.tar.gz")
             val targetJniFile = file("src/main/jniLibs/$androidAbi/libsing-box.so")
             val stampFile = file(".core-versions/sing-box-$androidAbi.txt")
-            val isVersionCurrent = stampFile.exists() && stampFile.readText().trim() == version
+            val expectedPrefix = "$version:"
+            val stampText = if (stampFile.exists()) stampFile.readText().trim() else ""
+            val isVersionCurrent = stampText.startsWith(expectedPrefix) &&
+                targetJniFile.exists() &&
+                targetJniFile.length() > 10_000_000 &&
+                stampText.removePrefix(expectedPrefix) == sha256Hex(targetJniFile) &&
+                binaryContainsAscii(targetJniFile, version)
 
             // Clean up any leftover extracted directories from previous tarTree copies
             targetJniFile.parentFile.listFiles()?.forEach { child ->
@@ -165,8 +220,8 @@ tasks.register("downloadSingBox") {
                 }
             }
 
-            if (isVersionCurrent && targetJniFile.exists() && targetJniFile.length() > 10_000_000) {
-                println("Cached sing-box $version binary for $androidAbi already exists, skipping download.")
+            if (isVersionCurrent) {
+                println("Verified cached sing-box $version binary for $androidAbi, skipping download.")
                 continue
             }
 
@@ -191,6 +246,7 @@ tasks.register("downloadSingBox") {
 
                 println("Extracting $androidAbi binary from tar.gz ...")
                 targetJniFile.parentFile.mkdirs()
+                if (targetJniFile.exists()) targetJniFile.delete()
                 copy {
                     includeEmptyDirs = false
                     from(tarTree(resources.gzip(destFile))) {
@@ -201,8 +257,13 @@ tasks.register("downloadSingBox") {
                     }
                     into(targetJniFile.parentFile)
                 }
-                stampFile.writeText(version)
-                println("Successfully extracted and placed jniLibs/$androidAbi/libsing-box.so ($version)!")
+                if (!targetJniFile.exists() || !binaryContainsAscii(targetJniFile, version)) {
+                    throw GradleException("Extracted libsing-box.so for $androidAbi failed version verification ($version).")
+                }
+                stampFile.writeText("$version:${sha256Hex(targetJniFile)}")
+                println("Successfully verified jniLibs/$androidAbi/libsing-box.so ($version)!")
+            } catch (e: GradleException) {
+                throw e
             } catch (e: Exception) {
                 println("Warning: Failed to download or extract sing-box-$androidAbi: ${e.message}")
             }
@@ -225,6 +286,8 @@ tasks.register("downloadXray") {
     notCompatibleWithConfigurationCache("Uses non-serializable Gradle script references and downloads external assets.")
     doLast {
         val version = "26.11.9"
+        val expectedGoMarker = "go1.27."
+        val requiredAbis = setOf("arm64-v8a", "x86_64")
         val stampDir = file(".core-versions")
         stampDir.mkdirs()
         val geoStampFile = file(".core-versions/xray-geo.txt")
@@ -243,10 +306,18 @@ tasks.register("downloadXray") {
         for ((androidAbi, archiveNames) in abiCandidates) {
             val targetJniFile = file("src/main/jniLibs/$androidAbi/libxray.so")
             val stampFile = file(".core-versions/xray-$androidAbi.txt")
-            val isVersionCurrent = stampFile.exists() && stampFile.readText().trim() == version
+            val expectedPrefix = "$version:"
+            val stampText = if (stampFile.exists()) stampFile.readText().trim() else ""
+            val isBinaryValid = targetJniFile.exists() &&
+                targetJniFile.length() > 10_000_000 &&
+                binaryContainsAscii(targetJniFile, expectedGoMarker)
+            val isVersionCurrent = stampText.startsWith(expectedPrefix) &&
+                isBinaryValid &&
+                stampText.removePrefix(expectedPrefix) == sha256Hex(targetJniFile) &&
+                copiedGeoAssets
 
-            if (isVersionCurrent && targetJniFile.exists() && targetJniFile.length() > 10_000_000 && copiedGeoAssets) {
-                println("Cached Xray $version binary for $androidAbi already exists, skipping download.")
+            if (isVersionCurrent) {
+                println("Verified cached Xray $version binary for $androidAbi, skipping download.")
                 continue
             }
 
@@ -284,6 +355,9 @@ tasks.register("downloadXray") {
             }
 
             if (downloadedArchive == null) {
+                if (androidAbi in requiredAbis) {
+                    throw GradleException("Required Xray-core v$version binary for $androidAbi could not be downloaded.")
+                }
                 println("Info: No Xray-core v$version binary published for $androidAbi; continuing.")
                 continue
             }
@@ -291,6 +365,9 @@ tasks.register("downloadXray") {
             try {
                 println("Extracting libxray.so for $androidAbi ...")
                 targetJniFile.parentFile.mkdirs()
+                if (targetJniFile.exists()) {
+                    targetJniFile.delete()
+                }
                 copy {
                     includeEmptyDirs = false
                     from(zipTree(downloadedArchive)) {
@@ -301,7 +378,12 @@ tasks.register("downloadXray") {
                     }
                     into(targetJniFile.parentFile)
                 }
-                stampFile.writeText(version)
+                if (!targetJniFile.exists() || !binaryContainsAscii(targetJniFile, expectedGoMarker)) {
+                    throw GradleException(
+                        "Extracted libxray.so for $androidAbi failed Xray $version ($expectedGoMarker) verification!"
+                    )
+                }
+                stampFile.writeText("$version:${sha256Hex(targetJniFile)}")
 
                 if (!copiedGeoAssets) {
                     assetsDir.mkdirs()
@@ -315,8 +397,13 @@ tasks.register("downloadXray") {
                     geoStampFile.writeText(version)
                     copiedGeoAssets = true
                 }
-                println("Successfully extracted jniLibs/$androidAbi/libxray.so ($version)!")
+                println("Successfully verified jniLibs/$androidAbi/libxray.so ($version, $expectedGoMarker)!")
+            } catch (e: GradleException) {
+                throw e
             } catch (e: Exception) {
+                if (androidAbi in requiredAbis) {
+                    throw GradleException("Failed to extract verified Xray $version for $androidAbi: ${e.message}", e)
+                }
                 println("Warning: Failed to extract Xray-$androidAbi: ${e.message}")
             }
         }

@@ -4,13 +4,13 @@
 
 | Протокол / транспорт профиля | Используемое ядро | Нативный бинарник | Генератор конфига |
 |---|---|---|---|
-| **VLESS** `xhttp`, `splithttp` | **Xray-core** `v26.11.9` | `libxray.so` | `XrayConfigGenerator` |
+| **VLESS** `xhttp`, `splithttp` или с `pqv` / нестандартным `encryption` | **Xray-core** `v26.11.9` | `libxray.so` | `XrayConfigGenerator` |
 | **Hysteria 2** (`hysteria2://`, `hy2://`, QUIC) | **sing-box** `v1.14.8` | `libsing-box.so` | `SingBoxConfigGenerator` |
 | **VLESS** `tcp`, `ws`, `grpc`, `httpupgrade` | **sing-box** `v1.14.8` | `libsing-box.so` | `SingBoxConfigGenerator` |
 
 Выбор ядра выполняется единым флагом `VlessProfile.usesXrayCore`:
-- `XHTTP` (`splithttp`) в версиях VLESS Reality не поддерживается в `sing-box`, поэтому автоматически запускается `Xray-core v26.11.9` с переменной `XRAY_LOCATION_ASSET` на каталог `geoip.dat` / `geosite.dat`.
-- **Hysteria 2** и остальные транспорты VLESS работают через `sing-box v1.14.8`.
+- `XHTTP` (`splithttp`), а также постквантовые параметры **Xray 26** (`pqv` → `realitySettings.mldsa65Verify`, нестандартный `users[0].encryption`) автоматически запускаются через `Xray-core v26.11.9` с переменной `XRAY_LOCATION_ASSET` на каталог `geoip.dat` / `geosite.dat`.
+- **Hysteria 2** и стандартные транспорты VLESS работают через `sing-box v1.14.8`.
 
 ### Особенности генерации Hysteria 2 (`SingBoxConfigGenerator`)
 
@@ -23,8 +23,8 @@
 
 Оба генератора поднимают два локальных интерфейса на `127.0.0.1`:
 
-1. **`20808`** (`socks-in` с явным `"ip": "127.0.0.1"` / `mixed-in`): принимает весь трафик из TUN через `hevtunnel` (`hev-socks5-tunnel`).
-2. **`20809`** (`probe-in`, SOCKS5): всегда маршрутизируется в `proxy` (даже в режиме `RULE`). Используется экраном «Обзор» (`LatencyChecker`) для замера реального сквозного пинга до `cp.cloudflare.com` и определения внешнего Exit IP через туннель.
+1. **`20808`** (`socks-in` с явным `"ip": "127.0.0.1"` и `"sniffing": { "routeOnly": true }` / `mixed-in`): принимает весь трафик из TUN через `hevtunnel` (`hev-socks5-tunnel`).
+2. **`20809`** (`probe-in`, SOCKS5): стоит первым правилом маршрутизации (индекс 0) и всегда направляется в `proxy` (даже в режиме `RULE`). Используется экраном «Обзор» (`LatencyChecker`) для замера реального сквозного пинга до `cp.cloudflare.com` и определения внешнего Exit IP через туннель.
 
 Конфигурация моста `hev_tunnel.yml` для 64-разрядного Android использует безопасный размер стека `task-stack-size: 86016`, динамический `tunnel.mtu` (синхронизированный с `VpnService.Builder.setMtu()` через `MtuDetector`: автоопределение `LinkProperties.mtu - 80` в пределах `1280..1500` или ручное значение), `log-level: 'error'` с выводом в `hev_tunnel.log` (читается в «Журнал событий» и «Диагностику»), адрес `ipv4: '172.19.0.1'` и `ipv6: 'fd00:1::1'` при активном `blockIpv6`.
 
@@ -32,7 +32,9 @@
 
 ### `GLOBAL`
 - Весь трафик устройства (за исключением собственного пакета `com.vlessok.app`, локальных подсетей LAN и адреса самого VPN-сервера) уходит в `proxy`.
-- Если включена DNS-защита, резолвер по умолчанию — удалённые DoH-серверы (`https://1.1.1.1/dns-query` и `https://8.8.8.8/dns-query`, тег `dns-remote`), а разрешение домена самого VPN-сервера (если задан хостнейм) привязано к `dns-bootstrap` (`https+local://1.1.1.1/dns-query` с откатом на `8.8.8.8` -> `direct`), чтобы исключить петлю при старте.
+- Если включена DNS-защита:
+  - в `Xray-core` задаётся верхнеуровневый тег `dns.tag = "dns-remote"` (что исключает утечку в случайный системный тег `xray.system.<uuid>`), а маршрутизация разделена по портам: `dns-remote` на порт `443` (DoH `1.1.1.1` / `8.8.8.8`) идёт в `proxy`, а порт `53` (резервный локальный DNS базовой сети) — в `direct`;
+  - в `sing-box` удалённые DoH-запросы идут через `dns-remote` (`detour: "proxy"`), а если домен сервера заранее разрешён в `serverIp`, исходящий `proxy` привязывается к `domain_resolver: "hosts-dns"` для мгновенного разрешения без петли.
 
 ### `RULE` (Раздельное туннелирование)
 1. **Доменные, IP/CIDR и Geo-правила (`DOMAIN`, `GEOSITE`, `GEOIP`)**:
@@ -55,6 +57,6 @@
   - В `Xray-core` на исходящем `freedom` (`direct`) используется актуальный `sockopt.domainStrategy` вместо устаревшего поля `settings.domainStrategy`.
 - **Защита от утечки IPv6 (`blockIpv6 = true`)**:
   - TUN перехватывает весь IPv6-трафик (`fd00:1::1/126` + маршрут `::/0`), а `hev_tunnel.yml` задаёт `tunnel.ipv6: 'fd00:1::1'`.
-  - Внутри ядра `sing-box` использует стратегию `ipv4_only` и правило `ip_version: 6 -> block`; `Xray-core` использует `queryStrategy: UseIPv4` и правило `::/0 -> block`.
+  - Внутри ядра `sing-box` использует стратегию `ipv4_only` и правило `ip_version: 6` с `action: "reject"`; `Xray-core` использует `queryStrategy: UseIPv4` и правило `::/0 -> block`.
 - **Защита от утечки DNS (`dnsLeakProtection = true`)**:
   - DNS-пакеты из TUN перехватываются модулем DNS внутри ядра (`hijack-dns` / `dns-out`) и разрешаются через защищённый HTTPS DNS поверх VPN-туннеля для проксируемых доменов или всего трафика.

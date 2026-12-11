@@ -22,7 +22,8 @@ object SingBoxConfigGenerator {
         dnsLeakProtection: Boolean = true,
         blockIpv6: Boolean = true,
         serverIp: String = "",
-        effectivePerAppProxy: Boolean? = null
+        effectivePerAppProxy: Boolean? = null,
+        localDnsIp: String = ""
     ): String {
         val root = JSONObject()
 
@@ -44,21 +45,34 @@ object SingBoxConfigGenerator {
         val dns = JSONObject()
         val dnsServers = JSONArray()
 
-        // Remote secure encrypted DNS routed through VLESS proxy
+        val serverIsDomain = profile.server.isNotBlank() &&
+            !profile.server.matches(Regex("^(\\d{1,3}\\.){3}\\d{1,3}$")) &&
+            !profile.server.contains(":")
+        val hasPredefinedServerHost = serverIsDomain && serverIp.isNotBlank()
+
+        if (hasPredefinedServerHost) {
+            dnsServers.put(JSONObject().apply {
+                put("type", "hosts")
+                put("tag", "hosts-dns")
+                put("predefined", JSONObject().put(profile.server, JSONArray().put(serverIp)))
+            })
+        }
+
+        // Remote secure encrypted DNS routed through proxy (IP server avoids local-dns bootstrap)
         val remoteDns = JSONObject().apply {
             put("type", "https")
             put("tag", "remote-dns")
             put("server", "1.1.1.1")
-            put("domain_resolver", "local-dns")
             put("detour", "proxy")
         }
         dnsServers.put(remoteDns)
 
-        // Direct local DNS (8.8.8.8 is more broadly reachable across restricted ISPs than 1.1.1.1 UDP)
+        // Direct local DNS: prefer device's working underlying network DNS (avoids ISP UDP/53 blocks on 8.8.8.8)
+        val effectiveLocalDns = localDnsIp.trim().ifEmpty { "8.8.8.8" }
         val directDns = JSONObject().apply {
             put("type", "udp")
             put("tag", "local-dns")
-            put("server", "8.8.8.8")
+            put("server", effectiveLocalDns)
         }
         dnsServers.put(directDns)
 
@@ -73,6 +87,12 @@ object SingBoxConfigGenerator {
         dns.put("final", defaultDnsTag)
 
         val dnsRules = JSONArray()
+        if (hasPredefinedServerHost) {
+            dnsRules.put(JSONObject().apply {
+                put("domain", JSONArray().put(profile.server))
+                put("server", "hosts-dns")
+            })
+        }
         if (dnsLeakProtection && !isGlobal && !isPerAppProxy) {
             val proxiedDomains = nonProcessRules
                 .filter {
@@ -136,6 +156,9 @@ object SingBoxConfigGenerator {
         } else {
             buildVlessOutbound(profile)
         }
+        if (hasPredefinedServerHost) {
+            proxy.put("domain_resolver", "hosts-dns")
+        }
 
         outbounds.put(proxy)
         outbounds.put(JSONObject().apply {
@@ -166,7 +189,14 @@ object SingBoxConfigGenerator {
             }
         }
 
-        // Sniff protocol & domain first
+        // Route in-app diagnostic probes (exit-IP & tunnel latency) FIRST — BEFORE any IP/private rules,
+        // so probe domains never trigger local-dns resolution (which may be blocked/throttled by ISP).
+        routeRules.put(JSONObject().apply {
+            put("inbound", JSONArray().put("probe-in"))
+            put("outbound", "proxy")
+        })
+
+        // Sniff protocol & domain first for TUN traffic
         routeRules.put(JSONObject().put("action", "sniff"))
 
         // Hijack DNS packets to sing-box DNS module
@@ -175,11 +205,12 @@ object SingBoxConfigGenerator {
             put("action", "hijack-dns")
         })
 
-        // Explicitly block IPv6 traffic in core when IPv6 leak protection is active
+        // Explicitly reject IPv6 traffic immediately (TCP RST / ICMP reject) when IPv6 leak guard is active
+        // so dual-stack apps like Telegram fall back to IPv4 in <1ms instead of hanging on blackhole timeouts.
         if (blockIpv6) {
             routeRules.put(JSONObject().apply {
                 put("ip_version", 6)
-                put("outbound", "block")
+                put("action", "reject")
             })
         }
 
@@ -190,7 +221,7 @@ object SingBoxConfigGenerator {
                 put("ip_cidr", JSONArray().put(if (serverIp.contains(":")) "$serverIp/128" else "$serverIp/32"))
                 put("outbound", "direct")
             })
-        } else if (profile.server.isNotBlank() && !profile.server.matches(Regex("^(\\d{1,3}\\.){3}\\d{1,3}$")) && !profile.server.contains(":")) {
+        } else if (serverIsDomain) {
             routeRules.put(JSONObject().apply {
                 put("domain", JSONArray().put(profile.server))
                 put("outbound", "direct")
@@ -201,12 +232,6 @@ object SingBoxConfigGenerator {
         routeRules.put(JSONObject().apply {
             put("ip_is_private", true)
             put("outbound", "direct")
-        })
-
-        // Route in-app diagnostic probes (exit-IP & tunnel latency) straight through VLESS proxy
-        routeRules.put(JSONObject().apply {
-            put("inbound", JSONArray().put("probe-in"))
-            put("outbound", "proxy")
         })
 
         if (!isGlobal) {

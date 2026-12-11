@@ -586,4 +586,211 @@ class StressAndRoutingRobolectricTest {
         assertEquals("20000-30000", savedMport)
         assertEquals("salSecret", savedObfsPass)
     }
+
+    @Test
+    fun pingAndTelegramRoutingFixes_arePresentAndValidForBothCores() {
+        val tgPreset = com.example.data.RulePreset.TELEGRAM
+        assertTrue(tgPreset.domains.contains("149.154.160.0/20"))
+        assertTrue(tgPreset.domains.contains("91.108.56.0/22"))
+        assertTrue(tgPreset.domains.contains("91.108.4.0/22"))
+
+        val tgRules = com.example.data.RulePresetEngine.resolveRules(tgPreset, emptySet()).mapIndexed { idx, spec ->
+            RoutingRule(id = (idx + 1).toLong(), type = spec.type, value = spec.value, action = spec.action)
+        }
+
+        val domainVlessProfile = VlessProfile.createSecure(
+            name = "TG-XHTTP",
+            server = "vpn.example.com",
+            port = 443,
+            uuidStr = "12345678-1234-1234-1234-123456789abc",
+            type = "xhttp",
+            security = "reality",
+            sni = "dl.google.com",
+            pbkStr = "dGVzdC1wdWJsaWMta2V5LTMyLWJ5dGVzLTAxMjM0NTY",
+            sid = "1a2b3c4d",
+            path = "/tg"
+        )
+        val xrayJson = JSONObject(
+            XrayConfigGenerator.generate(
+                profile = domainVlessProfile,
+                routingMode = "RULE",
+                rules = tgRules,
+                dnsLeakProtection = true,
+                blockIpv6 = true,
+                serverIp = "203.0.113.20",
+                hasGeoAssets = false,
+                effectivePerAppProxy = false,
+                localDnsIp = "192.168.1.1"
+            )
+        )
+        // 1) probe-in must be rule index 0 in Xray
+        val xrayRules = xrayJson.getJSONObject("routing").getJSONArray("rules")
+        assertEquals("probe-in", xrayRules.getJSONObject(0).getJSONArray("inboundTag").getString(0))
+        assertEquals("proxy", xrayRules.getJSONObject(0).getString("outboundTag"))
+
+        // 2) socks-in sniffing must have routeOnly = true so Telegram MTProto IPs are never overwritten
+        val socksIn = xrayJson.getJSONArray("inbounds").getJSONObject(0)
+        assertTrue(socksIn.getJSONObject("sniffing").getBoolean("routeOnly"))
+
+        // 3) dns.hosts maps domain server -> resolved IP, and custom localDnsIp is present
+        val xrayDns = xrayJson.getJSONObject("dns")
+        assertEquals("203.0.113.20", xrayDns.getJSONObject("hosts").getString("vpn.example.com"))
+        assertTrue(xrayDns.getJSONArray("servers").toString().contains("192.168.1.1"))
+        assertFalse("Telegram DC CIDR must not be in Xray DNS domains", xrayDns.toString().contains("149.154.160.0"))
+        val xrayIps = (0 until xrayRules.length()).flatMap { idx ->
+            val arr = xrayRules.getJSONObject(idx).optJSONArray("ip")
+            if (arr != null) (0 until arr.length()).map { arr.getString(it) } else emptyList()
+        }
+        assertTrue("Telegram DC CIDR must be in Xray routing rules", xrayIps.contains("149.154.160.0/20"))
+        assertTrue("Telegram DC CIDR 91.108.56.0/22 must be in Xray routing rules", xrayIps.contains("91.108.56.0/22"))
+
+        val domainTcpProfile = VlessProfile.createSecure(
+            name = "TG-TCP",
+            server = "vpn.example.com",
+            port = 443,
+            uuidStr = "12345678-1234-1234-1234-123456789abc",
+            type = "tcp",
+            security = "reality",
+            sni = "dl.google.com",
+            pbkStr = "dGVzdC1wdWJsaWMta2V5LTMyLWJ5dGVzLTAxMjM0NTY",
+            sid = "1a2b3c4d"
+        )
+        val sbJson = JSONObject(
+            SingBoxConfigGenerator.generate(
+                profile = domainTcpProfile,
+                routingMode = "RULE",
+                rules = tgRules,
+                dnsLeakProtection = true,
+                blockIpv6 = true,
+                serverIp = "203.0.113.20",
+                effectivePerAppProxy = false,
+                localDnsIp = "192.168.1.1"
+            )
+        )
+        // 1) probe-in must be rule index 0 in sing-box
+        val sbRules = sbJson.getJSONObject("route").getJSONArray("rules")
+        assertEquals("probe-in", sbRules.getJSONObject(0).getJSONArray("inbound").getString(0))
+        assertEquals("proxy", sbRules.getJSONObject(0).getString("outbound"))
+
+        // 2) IPv6 block rule must use action = "reject" for immediate Happy Eyeballs fallback
+        val ipv6Rule = (0 until sbRules.length())
+            .map { sbRules.getJSONObject(it) }
+            .firstOrNull { it.optInt("ip_version", 0) == 6 }
+        assertNotNull(ipv6Rule)
+        assertEquals("reject", ipv6Rule!!.getString("action"))
+
+        // 3) proxy outbound uses hosts-dns and local-dns uses custom localDnsIp
+        val sbProxyOut = sbJson.getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("hosts-dns", sbProxyOut.getString("domain_resolver"))
+        val sbDnsStr = sbJson.getJSONObject("dns").toString()
+        assertTrue(sbDnsStr.contains("192.168.1.1"))
+        assertFalse("Telegram DC CIDR must not be in sing-box DNS", sbDnsStr.contains("149.154.160.0"))
+        val sbCidrs = (0 until sbRules.length()).flatMap { idx ->
+            val arr = sbRules.getJSONObject(idx).optJSONArray("ip_cidr")
+            if (arr != null) (0 until arr.length()).map { arr.getString(it) } else emptyList()
+        }
+        assertTrue("Telegram DC CIDR must be in sing-box route rules", sbCidrs.contains("149.154.160.0/20"))
+        assertTrue("Telegram DC CIDR 91.108.56.0/22 must be in sing-box route rules", sbCidrs.contains("91.108.56.0/22"))
+
+        val dumpDir = System.getProperty("vlessok.dumpConfigsDir") ?: System.getenv("VLESSOK_DUMP_CONFIGS_DIR")
+        if (!dumpDir.isNullOrBlank()) {
+            java.io.File(dumpDir, "xray").apply { mkdirs() }
+                .resolve("xray_telegram_preset_localdns.json")
+                .writeText(xrayJson.toString(2))
+            java.io.File(dumpDir, "singbox").apply { mkdirs() }
+                .resolve("sb_telegram_preset_localdns.json")
+                .writeText(sbJson.toString(2))
+        }
+    }
+
+    @Test
+    fun xray26FeaturesAndTunnelHealth_workEndToEnd() {
+        val pqUri = "vless://12345678-1234-1234-1234-123456789abc@203.0.113.50:443?" +
+            "type=xhttp&mode=auto&path=%2Fpqpath&security=reality&encryption=none" +
+            "&pbk=dGVzdC1wdWJsaWMta2V5LTMyLWJ5dGVzLTAxMjM0NTY&fp=chrome" +
+            "&sni=dl.google.com&sid=1a2b3c4d&pqv=testMldsa65VerifyKey123#PQ-Node"
+        val parsed = VlessUrlParser.parse(pqUri)
+        assertNotNull(parsed)
+        assertEquals("testMldsa65VerifyKey123", parsed!!.pqv)
+        assertEquals("none", parsed.encryption)
+        assertTrue(parsed.usesXrayCore)
+
+        // Round-trip serialization preserves pqv
+        val reEncoded = VlessUrlParser.toUrl(parsed)
+        assertTrue(reEncoded.contains("pqv=testMldsa65VerifyKey123"))
+        assertEquals("testMldsa65VerifyKey123", VlessUrlParser.parse(reEncoded)?.pqv)
+
+        // TCP profile with pqv also routes to Xray-core automatically
+        val tcpWithPqv = VlessProfile.createSecure(
+            name = "TCP-PQ",
+            server = "203.0.113.51",
+            port = 443,
+            uuidStr = "12345678-1234-1234-1234-123456789abc",
+            type = "tcp",
+            security = "reality",
+            pbkStr = "dGVzdC1wdWJsaWMta2V5LTMyLWJ5dGVzLTAxMjM0NTY",
+            pqv = "verifyKey"
+        )
+        assertTrue(tcpWithPqv.usesXrayCore)
+
+        // Generated Xray JSON has top-level dns.tag = "dns-remote", port-scoped dns-remote rules, and mldsa65Verify
+        val xrayJson = JSONObject(
+            XrayConfigGenerator.generate(
+                profile = parsed,
+                routingMode = "RULE",
+                rules = emptyList(),
+                dnsLeakProtection = true,
+                blockIpv6 = true,
+                serverIp = "203.0.113.50",
+                hasGeoAssets = false,
+                effectivePerAppProxy = true,
+                localDnsIp = "192.168.1.1"
+            )
+        )
+        val dnsObj = xrayJson.getJSONObject("dns")
+        assertEquals("dns-remote", dnsObj.getString("tag"))
+
+        val proxyOutbound = xrayJson.getJSONArray("outbounds").getJSONObject(0)
+        val realitySettings = proxyOutbound.getJSONObject("streamSettings").getJSONObject("realitySettings")
+        assertEquals("testMldsa65VerifyKey123", realitySettings.getString("mldsa65Verify"))
+        val userObj = proxyOutbound.getJSONObject("settings").getJSONArray("vnext")
+            .getJSONObject(0).getJSONArray("users").getJSONObject(0)
+        assertEquals("none", userObj.getString("encryption"))
+
+        val routingRules = xrayJson.getJSONObject("routing").getJSONArray("rules")
+        val dns443Rule = (0 until routingRules.length()).map { routingRules.getJSONObject(it) }
+            .firstOrNull { it.optJSONArray("inboundTag")?.optString(0) == "dns-remote" && it.optString("port") == "443" }
+        val dns53Rule = (0 until routingRules.length()).map { routingRules.getJSONObject(it) }
+            .firstOrNull { it.optJSONArray("inboundTag")?.optString(0) == "dns-remote" && it.optString("port") == "53" }
+        assertNotNull(dns443Rule)
+        assertEquals("proxy", dns443Rule!!.getString("outboundTag"))
+        assertNotNull(dns53Rule)
+        assertEquals("direct", dns53Rule!!.getString("outboundTag"))
+
+        // TunnelHealthClassifier detects REALITY rejection from real Xray logs
+        val realityWarning = com.example.vpn.TunnelHealthClassifier.classifyLogLine(
+            "2026/12/10 20:51:40.265 [Info] transport/internet/splithttp: failed to POST https://example.com/ > transport/internet/reality: REALITY: processed invalid connection"
+        )
+        assertNotNull(realityWarning)
+        assertEquals(com.example.vpn.TunnelWarningCode.REALITY_HANDSHAKE, realityWarning!!.code)
+
+        // TunnelHealthWarningCard renders and triggers Reconnect + Diagnostics callbacks
+        var reconnected = false
+        var openedDiagnostics = false
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                com.example.ui.screens.TunnelHealthWarningCard(
+                    warning = realityWarning,
+                    onReconnect = { reconnected = true },
+                    onOpenDiagnostics = { openedDiagnostics = true }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("tunnel_health_warning_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("warning_reconnect_button").performClick()
+        composeTestRule.onNodeWithTag("warning_diagnostics_button").performClick()
+        assertTrue(reconnected)
+        assertTrue(openedDiagnostics)
+    }
 }

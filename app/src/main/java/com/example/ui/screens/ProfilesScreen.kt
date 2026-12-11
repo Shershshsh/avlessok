@@ -311,7 +311,9 @@ fun ProfilesScreen(
                         obfsPassword = form.obfsPassword,
                         upMbps = form.upMbps,
                         downMbps = form.downMbps,
-                        mport = form.mport
+                        mport = form.mport,
+                        encryption = form.encryption,
+                        pqv = form.pqv
                     )
                     editingProfile = null
                 },

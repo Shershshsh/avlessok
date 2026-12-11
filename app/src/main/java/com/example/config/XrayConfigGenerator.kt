@@ -19,7 +19,8 @@ object XrayConfigGenerator {
         blockIpv6: Boolean = true,
         serverIp: String = "",
         hasGeoAssets: Boolean = true,
-        effectivePerAppProxy: Boolean? = null
+        effectivePerAppProxy: Boolean? = null,
+        localDnsIp: String = ""
     ): String {
         val root = JSONObject()
 
@@ -36,17 +37,34 @@ object XrayConfigGenerator {
         // 2. DNS
         val dns = JSONObject()
         dns.put("queryStrategy", if (blockIpv6) "UseIPv4" else "UseIP")
+        if (dnsLeakProtection) {
+            // Top-level dns.tag ensures Xray tags internal DoH traffic as "dns-remote" instead of random "xray.system.<uuid>"
+            dns.put("tag", "dns-remote")
+        }
         val dnsServers = JSONArray()
 
         val isServerIp = profile.server.matches(Regex("^(\\d{1,3}\\.){3}\\d{1,3}$")) || profile.server.contains(":")
+        val cleanLocalDns = localDnsIp.trim()
+        if (!isServerIp && profile.server.isNotBlank() && serverIp.isNotBlank()) {
+            dns.put("hosts", JSONObject().put(profile.server, serverIp))
+        }
+
         val needsBootstrapDns = dnsLeakProtection && (isGlobal || isPerAppProxy) && !isServerIp && profile.server.isNotBlank()
         if (dnsLeakProtection && (isGlobal || isPerAppProxy)) {
             if (needsBootstrapDns) {
+                if (cleanLocalDns.isNotEmpty()) {
+                    dnsServers.put(
+                        JSONObject().apply {
+                            put("address", cleanLocalDns)
+                            put("domains", JSONArray().put("full:${profile.server}"))
+                            put("skipFallback", true)
+                        }
+                    )
+                }
                 dnsServers.put(
                     JSONObject().apply {
                         put("address", "https+local://1.1.1.1/dns-query")
                         put("domains", JSONArray().put("full:${profile.server}"))
-                        put("tag", "dns-bootstrap")
                     }
                 )
                 dnsServers.put(
@@ -54,23 +72,20 @@ object XrayConfigGenerator {
                         put("address", "8.8.8.8")
                         put("domains", JSONArray().put("full:${profile.server}"))
                         put("skipFallback", true)
-                        put("tag", "dns-bootstrap")
                     }
                 )
             }
             dnsServers.put(
                 JSONObject().apply {
                     put("address", "https://1.1.1.1/dns-query")
-                    put("tag", "dns-remote")
                 }
             )
             dnsServers.put(
                 JSONObject().apply {
                     put("address", "https://8.8.8.8/dns-query")
-                    put("tag", "dns-remote")
                 }
             )
-            dnsServers.put("1.1.1.1")
+            dnsServers.put(cleanLocalDns.ifEmpty { "8.8.8.8" })
         } else if (dnsLeakProtection) {
             val proxiedDomains = nonProcessRules
                 .filter {
@@ -92,17 +107,21 @@ object XrayConfigGenerator {
                 dnsServers.put(
                     JSONObject().apply {
                         put("address", "https://1.1.1.1/dns-query")
-                        put("tag", "dns-remote")
                         put("domains", JSONArray(proxiedDomains))
                     }
                 )
             }
-            dnsServers.put("https+local://1.1.1.1/dns-query")
+            if (cleanLocalDns.isNotEmpty()) {
+                dnsServers.put(cleanLocalDns)
+            }
             dnsServers.put("https+local://8.8.8.8/dns-query")
             dnsServers.put("8.8.8.8")
             dnsServers.put("1.1.1.1")
         } else {
-            dnsServers.put("https+local://1.1.1.1/dns-query")
+            if (cleanLocalDns.isNotEmpty()) {
+                dnsServers.put(cleanLocalDns)
+            }
+            dnsServers.put("https+local://8.8.8.8/dns-query")
             dnsServers.put("8.8.8.8")
             dnsServers.put("1.1.1.1")
         }
@@ -124,6 +143,7 @@ object XrayConfigGenerator {
                 })
                 put("sniffing", JSONObject().apply {
                     put("enabled", true)
+                    put("routeOnly", true)
                     put("destOverride", JSONArray().apply {
                         put("http")
                         put("tls")
@@ -151,7 +171,7 @@ object XrayConfigGenerator {
 
         val userObj = JSONObject().apply {
             put("id", profile.uuid)
-            put("encryption", "none")
+            put("encryption", profile.encryption.trim().ifEmpty { "none" })
             // Flow is only valid for raw TCP Vision, not XHTTP
             if (profile.type == "tcp" && profile.flow.isNotEmpty()) {
                 put("flow", profile.flow)
@@ -213,6 +233,9 @@ object XrayConfigGenerator {
                         put("publicKey", profile.pbk)
                         put("shortId", profile.sid)
                         put("spiderX", profile.spiderX.ifEmpty { "/" })
+                        if (profile.pqv.isNotBlank()) {
+                            put("mldsa65Verify", profile.pqv.trim())
+                        }
                     })
                 }
                 "tls" -> {
@@ -285,6 +308,13 @@ object XrayConfigGenerator {
         // 5. Routing
         val routingRules = JSONArray()
 
+        // Route in-app diagnostic probes FIRST — before any IP rules, so IPIfNonMatch never resolves probe hosts locally
+        routingRules.put(JSONObject().apply {
+            put("type", "field")
+            put("inboundTag", JSONArray().put("probe-in"))
+            put("outboundTag", "proxy")
+        })
+
         // Hijack DNS port 53 from tun2socks -> Xray DNS module
         routingRules.put(JSONObject().apply {
             put("type", "field")
@@ -293,21 +323,19 @@ object XrayConfigGenerator {
             put("outboundTag", "dns-out")
         })
 
-        // Resolve the VPN server hostname directly to avoid bootstrap loop
-        if (needsBootstrapDns) {
-            routingRules.put(JSONObject().apply {
-                put("type", "field")
-                put("inboundTag", JSONArray().put("dns-bootstrap"))
-                put("outboundTag", "direct")
-            })
-        }
-
-        // Route remote DoH DNS queries through VLESS proxy
+        // Route remote DoH DNS queries (TCP/443) through proxy, while keeping plain UDP/53 local/bootstrap DNS direct
         if (dnsLeakProtection) {
             routingRules.put(JSONObject().apply {
                 put("type", "field")
                 put("inboundTag", JSONArray().put("dns-remote"))
+                put("port", "443")
                 put("outboundTag", "proxy")
+            })
+            routingRules.put(JSONObject().apply {
+                put("type", "field")
+                put("inboundTag", JSONArray().put("dns-remote"))
+                put("port", "53")
+                put("outboundTag", "direct")
             })
         }
 
@@ -347,13 +375,6 @@ object XrayConfigGenerator {
             put("type", "field")
             put("ip", privateCidrs)
             put("outboundTag", "direct")
-        })
-
-        // Route in-app diagnostic probes (exit-IP & tunnel latency) straight through VLESS proxy
-        routingRules.put(JSONObject().apply {
-            put("type", "field")
-            put("inboundTag", JSONArray().put("probe-in"))
-            put("outboundTag", "proxy")
         })
 
         if (!isGlobal) {
