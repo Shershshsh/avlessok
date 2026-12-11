@@ -353,7 +353,7 @@ fun DashboardScreen(
                     if (logs.isEmpty()) {
                         item {
                             Text(
-                                text = "Туннель отключён. Нажмите «ПОДКЛЮЧИТЬ» ниже или добавьте профиль VLESS / Hysteria 2.",
+                                text = "Туннель отключён. Нажмите «Подключить» ниже или добавьте профиль VLESS / Hysteria 2.",
                                 color = Color(0xFF8B949E),
                                 fontSize = 11.sp,
                                 fontFamily = MonoFontFamily

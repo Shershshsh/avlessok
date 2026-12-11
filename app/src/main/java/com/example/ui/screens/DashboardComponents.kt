@@ -1,15 +1,16 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -19,7 +20,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -299,45 +300,77 @@ fun BottomControlDock(
     modifier: Modifier = Modifier
 ) {
     val isRule = routingMode == "RULE"
-    val ruleBg by androidx.compose.animation.animateColorAsState(
-        targetValue = if (isRule) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+    val isConnected = vpnState == VlessVpnService.ConnectionStatus.CONNECTED
+    val isBusy = vpnState == VlessVpnService.ConnectionStatus.CONNECTING ||
+        vpnState == VlessVpnService.ConnectionStatus.DISCONNECTING
+
+    // Quiet, restrained segmented control so the primary CTA remains the single focal accent
+    val ruleBg by animateColorAsState(
+        targetValue = if (isRule) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
+        animationSpec = tween(200),
         label = "rule_bg"
     )
-    val ruleFg by androidx.compose.animation.animateColorAsState(
-        targetValue = if (isRule) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+    val ruleFg by animateColorAsState(
+        targetValue = if (isRule) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(200),
         label = "rule_fg"
     )
-    val globalBg by androidx.compose.animation.animateColorAsState(
-        targetValue = if (!isRule) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+    val globalBg by animateColorAsState(
+        targetValue = if (!isRule) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
+        animationSpec = tween(200),
         label = "global_bg"
     )
-    val globalFg by androidx.compose.animation.animateColorAsState(
-        targetValue = if (!isRule) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+    val globalFg by animateColorAsState(
+        targetValue = if (!isRule) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(200),
         label = "global_fg"
     )
 
-    val buttonColor by androidx.compose.animation.animateColorAsState(
-        targetValue = when (vpnState) {
-            VlessVpnService.ConnectionStatus.CONNECTED -> MaterialTheme.colorScheme.secondary
-            VlessVpnService.ConnectionStatus.CONNECTING -> MaterialTheme.colorScheme.primaryContainer
+    // 100% MaterialTheme.colorScheme-matched CTA states
+    val ctaContainerColor by animateColorAsState(
+        targetValue = when {
+            isConnected -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.42f)
+            isBusy -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
             else -> MaterialTheme.colorScheme.primary
         },
-        label = "connect_btn_bg"
+        animationSpec = tween(260),
+        label = "cta_bg"
     )
-    val contentColor by androidx.compose.animation.animateColorAsState(
-        targetValue = when (vpnState) {
-            VlessVpnService.ConnectionStatus.CONNECTED -> MaterialTheme.colorScheme.onSecondary
-            VlessVpnService.ConnectionStatus.CONNECTING -> MaterialTheme.colorScheme.onPrimaryContainer
+    val ctaContentColor by animateColorAsState(
+        targetValue = when {
+            isConnected -> MaterialTheme.colorScheme.onSurface
+            isBusy -> MaterialTheme.colorScheme.onPrimaryContainer
             else -> MaterialTheme.colorScheme.onPrimary
         },
-        label = "connect_btn_fg"
+        animationSpec = tween(260),
+        label = "cta_fg"
+    )
+    val ctaBorderColor by animateColorAsState(
+        targetValue = when {
+            isConnected -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)
+            isBusy -> MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+            else -> Color.Transparent
+        },
+        animationSpec = tween(260),
+        label = "cta_border"
+    )
+
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val ctaScale by animateFloatAsState(
+        targetValue = if (isPressed) 0.985f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "cta_scale"
     )
 
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
         ),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
     ) {
@@ -347,74 +380,110 @@ fun BottomControlDock(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Tier 1: Mode label + inset pill segmented switch
+            // Tier 1: Mode summary + clean monochrome-elevated segmented switch
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                    Text(
-                        text = "Маршрутизация",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 10.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isRule) Icons.Default.AltRoute else Icons.Default.Public,
+                        contentDescription = "Режим маршрутизации",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
                     )
-                    Text(
-                        text = if (isRule) "По правилам" else "Весь трафик",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Column {
+                        Text(
+                            text = "Маршрутизация",
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = if (isRule) "По правилам" else "Весь трафик",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f))
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.9f))
                         .border(
                             1.dp,
                             MaterialTheme.colorScheme.outline.copy(alpha = 0.16f),
-                            RoundedCornerShape(12.dp)
+                            RoundedCornerShape(10.dp)
                         )
                         .padding(3.dp),
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .widthIn(min = 76.dp)
-                            .heightIn(min = 40.dp)
-                            .clip(RoundedCornerShape(9.dp))
+                            .widthIn(min = 72.dp)
+                            .heightIn(min = 36.dp)
+                            .clip(RoundedCornerShape(8.dp))
                             .background(ruleBg)
+                            .then(
+                                if (isRule) {
+                                    Modifier.border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.18f),
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .clickable { onSetMode("RULE") }
-                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
                             .testTag("mode_rule_chip"),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = "RULE",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            fontWeight = if (isRule) FontWeight.Bold else FontWeight.Medium,
                             letterSpacing = 0.4.sp,
                             color = ruleFg
                         )
                     }
                     Box(
                         modifier = Modifier
-                            .widthIn(min = 76.dp)
-                            .heightIn(min = 40.dp)
-                            .clip(RoundedCornerShape(9.dp))
+                            .widthIn(min = 72.dp)
+                            .heightIn(min = 36.dp)
+                            .clip(RoundedCornerShape(8.dp))
                             .background(globalBg)
+                            .then(
+                                if (!isRule) {
+                                    Modifier.border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.18f),
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .clickable { onSetMode("GLOBAL") }
-                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
                             .testTag("mode_global_chip"),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = "GLOBAL",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            fontWeight = if (!isRule) FontWeight.Bold else FontWeight.Medium,
                             letterSpacing = 0.4.sp,
                             color = globalFg
                         )
@@ -422,61 +491,59 @@ fun BottomControlDock(
                 }
             }
 
-            // Tier 2: Full-width hero primary connect CTA
-            Button(
+            // Tier 2: Clean, cohesive full-width primary M3 Connect button
+            Surface(
                 onClick = onToggleConnection,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = buttonColor,
-                    contentColor = contentColor
-                ),
-                shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+                interactionSource = interactionSource,
+                shape = RoundedCornerShape(13.dp),
+                color = ctaContainerColor,
+                contentColor = ctaContentColor,
+                border = if (ctaBorderColor != Color.Transparent) {
+                    BorderStroke(1.dp, ctaBorderColor)
+                } else {
+                    null
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 52.dp)
+                    .scale(ctaScale)
                     .testTag("vpn_connect_button")
             ) {
-                if (vpnState == VlessVpnService.ConnectionStatus.CONNECTING ||
-                    vpnState == VlessVpnService.ConnectionStatus.DISCONNECTING
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
                 ) {
-                    val infiniteTransition = rememberInfiniteTransition(label = "spin")
-                    val angle by infiniteTransition.animateFloat(
-                        initialValue = 0f,
-                        targetValue = 360f,
-                        animationSpec = infiniteRepeatable(
-                            animation = tween(1200, easing = LinearEasing),
-                            repeatMode = RepeatMode.Restart
-                        ),
-                        label = "spin_angle"
-                    )
-                    Icon(
-                        imageVector = Icons.Default.Sync,
-                        contentDescription = "Смена состояния",
-                        modifier = Modifier.size(20.dp).rotate(angle)
-                    )
-                } else {
-                    Icon(
-                        imageVector = if (vpnState == VlessVpnService.ConnectionStatus.CONNECTED) {
-                            Icons.Default.PowerSettingsNew
-                        } else {
-                            Icons.Default.PlayArrow
+                    if (isBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = ctaContentColor
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.PowerSettingsNew,
+                            contentDescription = "Подключить или отключить VPN",
+                            tint = if (isConnected) MaterialTheme.colorScheme.secondary else ctaContentColor,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = when (vpnState) {
+                            VlessVpnService.ConnectionStatus.CONNECTED -> "Отключить"
+                            VlessVpnService.ConnectionStatus.CONNECTING -> "Подключение..."
+                            VlessVpnService.ConnectionStatus.DISCONNECTING -> "Отключение..."
+                            else -> "Подключить"
                         },
-                        contentDescription = "Подключить или отключить VPN",
-                        modifier = Modifier.size(20.dp)
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.2.sp,
+                        color = ctaContentColor
                     )
                 }
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = when (vpnState) {
-                        VlessVpnService.ConnectionStatus.CONNECTED -> "ОТКЛЮЧИТЬ"
-                        VlessVpnService.ConnectionStatus.CONNECTING -> "ПОДКЛЮЧЕНИЕ..."
-                        VlessVpnService.ConnectionStatus.DISCONNECTING -> "ОТКЛЮЧЕНИЕ..."
-                        else -> "ПОДКЛЮЧИТЬ"
-                    },
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.6.sp
-                )
             }
         }
     }
