@@ -145,16 +145,15 @@ object LatencyChecker {
 
     suspend fun fetchExitIp(
         localProxyPort: Int = 20809,
-        timeoutMs: Int = 6000
+        timeoutMs: Int = 3200
     ): ExitIpInfo? = withContext(Dispatchers.IO) {
-        fetchTraceHttpsViaSocks5(localProxyPort, timeoutMs)
-            ?: fetchPlainIpViaSocks5(
-                proxyPort = localProxyPort,
-                host = "1.1.1.1",
-                path = "/cdn-cgi/trace",
-                timeoutMs = timeoutMs,
-                parser = ::parseCloudflareTrace
-            )
+        fetchPlainIpViaSocks5(
+            proxyPort = localProxyPort,
+            host = "1.1.1.1",
+            path = "/cdn-cgi/trace",
+            timeoutMs = timeoutMs,
+            parser = ::parseCloudflareTrace
+        )
             ?: fetchPlainIpViaSocks5(
                 proxyPort = localProxyPort,
                 host = "ip-api.com",
@@ -169,6 +168,7 @@ object LatencyChecker {
                 timeoutMs = timeoutMs,
                 parser = ::parsePlainIpResponse
             )
+            ?: fetchTraceHttpsViaSocks5(localProxyPort, timeoutMs)
     }
 
     private fun fetchTraceHttpsViaSocks5(proxyPort: Int, timeoutMs: Int): ExitIpInfo? {
@@ -212,7 +212,7 @@ object LatencyChecker {
             conn.out.write(httpReq.toByteArray(StandardCharsets.US_ASCII))
             conn.out.flush()
 
-            val responseText = conn.input.bufferedReader(StandardCharsets.UTF_8).readText()
+            val responseText = readBoundedUtf8(conn.input, maxBytes = 16_384)
             val body = responseText.substringAfter("\r\n\r\n", responseText)
             parser(body)
         } catch (_: Exception) {
@@ -220,6 +220,20 @@ object LatencyChecker {
         } finally {
             closeQuietly(conn.socket)
         }
+    }
+
+    private fun readBoundedUtf8(input: BufferedInputStream, maxBytes: Int): String {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(2048)
+        var total = 0
+        while (total < maxBytes) {
+            val toRead = minOf(buf.size, maxBytes - total)
+            val read = input.read(buf, 0, toRead)
+            if (read == -1) break
+            out.write(buf, 0, read)
+            total += read
+        }
+        return out.toString(StandardCharsets.UTF_8.name())
     }
 
     private data class Socks5Connection(

@@ -30,6 +30,7 @@ import androidx.core.graphics.drawable.toBitmap
 import com.example.data.AppDependencyResolver
 import com.example.data.InstalledApp
 import com.example.data.RoutingRule
+import com.example.ui.theme.MonoFontFamily
 
 @Composable
 fun AppPickerDialog(
@@ -68,9 +69,9 @@ fun AppPickerDialog(
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(12.dp),
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(18.dp),
             color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 6.dp
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
             Column(
                 modifier = Modifier
@@ -329,7 +330,8 @@ fun AppRowItem(
                 )
                 Text(
                     text = app.packageName,
-                    fontSize = 11.sp,
+                    fontSize = 10.5.sp,
+                    fontFamily = MonoFontFamily,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

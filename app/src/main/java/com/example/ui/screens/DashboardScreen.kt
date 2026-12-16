@@ -21,7 +21,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -41,6 +40,8 @@ fun DashboardScreen(
     onNavigateToRules: (() -> Unit)? = null,
     onToggleConnection: (() -> Unit)? = null,
     onShowMessage: (String) -> Unit = {},
+    onCopyDiagnostics: (() -> Unit)? = null,
+    onShareDiagnostics: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -66,11 +67,9 @@ fun DashboardScreen(
     val isCheckingIp by viewModel.isCheckingIp.collectAsStateWithLifecycle()
 
     // Diagnostics collectors
-    val lastGeneratedConfig by viewModel.lastGeneratedConfig.collectAsStateWithLifecycle()
     val singBoxPid by viewModel.singBoxPid.collectAsStateWithLifecycle()
     val singBoxLastOutput by viewModel.singBoxLastOutput.collectAsStateWithLifecycle()
     val tunFd by viewModel.tunFd.collectAsStateWithLifecycle()
-    val singBoxOutputLog by viewModel.singBoxOutputLog.collectAsStateWithLifecycle()
     val singBoxVersion by viewModel.singBoxVersion.collectAsStateWithLifecycle()
     val activeMtuSummary by viewModel.activeMtuSummary.collectAsStateWithLifecycle()
     val tunnelHealthWarning by viewModel.tunnelHealthWarning.collectAsStateWithLifecycle()
@@ -78,97 +77,28 @@ fun DashboardScreen(
     var isDropdownExpanded by remember { mutableStateOf(false) }
     var isDebugExpanded by rememberSaveable { mutableStateOf(false) }
 
+    val proxyRulesCount = remember(routingRules) {
+        routingRules.count { it.action == RoutingRule.ACTION_PROXY }
+    }
+
+    val performCopyDiagnostics: () -> Unit = {
+        if (onCopyDiagnostics != null) {
+            onCopyDiagnostics()
+        } else {
+            val text = viewModel.buildRedactedDiagnosticsText()
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("vlessok_diagnostics", text))
+            onShowMessage("Диагностика скопирована (ключи скрыты)")
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 1. Top Status Header
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-            )
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Shield,
-                        contentDescription = "Статус защиты",
-                        tint = if (vpnState == VlessVpnService.ConnectionStatus.CONNECTED) {
-                            MaterialTheme.colorScheme.secondary
-                        } else {
-                            MaterialTheme.colorScheme.primary
-                        },
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Column {
-                        Text(
-                            text = when (vpnState) {
-                                VlessVpnService.ConnectionStatus.CONNECTED -> "Туннель активен"
-                                VlessVpnService.ConnectionStatus.CONNECTING -> "Установка соединения..."
-                                VlessVpnService.ConnectionStatus.DISCONNECTING -> "Отключение..."
-                                else -> "vlessok • Готов к работе"
-                            },
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
-                        )
-                        Text(
-                            text = buildString {
-                                append(if (dnsLeakEnabled) "DNS-защита" else "DNS локальный")
-                                append(" • ")
-                                append(if (blockIpv6Enabled) "IPv6-блок" else "IPv6 разрешён")
-                            },
-                            fontSize = 10.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                val statusBg = when (vpnState) {
-                    VlessVpnService.ConnectionStatus.CONNECTED -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f)
-                    VlessVpnService.ConnectionStatus.CONNECTING -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                    else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.12f)
-                }
-                val statusFg = when (vpnState) {
-                    VlessVpnService.ConnectionStatus.CONNECTED -> MaterialTheme.colorScheme.secondary
-                    VlessVpnService.ConnectionStatus.CONNECTING -> MaterialTheme.colorScheme.primary
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(statusBg)
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = when (vpnState) {
-                            VlessVpnService.ConnectionStatus.CONNECTED -> "ОНЛАЙН"
-                            VlessVpnService.ConnectionStatus.CONNECTING -> "ЗАПУСК"
-                            VlessVpnService.ConnectionStatus.DISCONNECTING -> "СТОП"
-                            else -> "ОФФЛАЙН"
-                        },
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = statusFg
-                    )
-                }
-            }
-        }
-
-        // 1b. Real-time Tunnel Handshake / Health Warning Banner (shown when core rejects or stalls while connected)
+        // 1. Tunnel Health Warning Banner (shown only if active tunnel stalls or rejects)
         val activeWarning = tunnelHealthWarning
         AnimatedVisibility(visible = vpnState == VlessVpnService.ConnectionStatus.CONNECTED && activeWarning != null) {
             if (activeWarning != null) {
@@ -180,7 +110,22 @@ fun DashboardScreen(
             }
         }
 
-        // 2. Live Telemetry Card (shown when connected)
+        // 2. Clean Hero Status Stage (shrinks gracefully when Diagnostics is expanded)
+        if (!isDebugExpanded) {
+            HeroConnectionStage(
+                vpnState = vpnState,
+                profileName = (activeProfile ?: selectedProfile)?.name,
+                hasAnyProfiles = allProfiles.isNotEmpty(),
+                routingMode = routingMode,
+                proxyRulesCount = proxyRulesCount,
+                dnsLeakEnabled = dnsLeakEnabled,
+                blockIpv6Enabled = blockIpv6Enabled,
+                onAddFirstProfile = onNavigateToProfiles,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        // 3. Live Telemetry Card (shown when connected)
         AnimatedVisibility(visible = vpnState == VlessVpnService.ConnectionStatus.CONNECTED) {
             LiveTelemetryCard(
                 rxSpeedBytesPerSec = rxSpeed,
@@ -194,70 +139,79 @@ fun DashboardScreen(
             )
         }
 
-        // 3. Real-time Logs & Expandable Core Diagnostics
+        // 4. Collapsible Journal & Diagnostics Card (zero hardcoded hex colors, 48.dp touch targets)
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
-            shape = RoundedCornerShape(12.dp),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF15191D))
+                .then(if (isDebugExpanded) Modifier.weight(1f) else Modifier),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+            ),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
         ) {
-            Column(modifier = Modifier.padding(12.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 6.dp),
+                        .heightIn(min = 48.dp)
+                        .clickable { isDebugExpanded = !isDebugExpanded }
+                        .testTag("diagnostics_toggle"),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        val indicatorColor = when (vpnState) {
+                            VlessVpnService.ConnectionStatus.CONNECTED -> MaterialTheme.colorScheme.secondary
+                            VlessVpnService.ConnectionStatus.CONNECTING -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.outline
+                        }
                         Box(
                             modifier = Modifier
                                 .size(8.dp)
-                                .background(
-                                    if (vpnState == VlessVpnService.ConnectionStatus.CONNECTED) Color(0xFF2ECD71)
-                                    else Color(0xFFE74C3C),
-                                    CircleShape
-                                )
+                                .background(indicatorColor, CircleShape)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "ЖУРНАЛ СОБЫТИЙ",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF8B949E),
-                            fontFamily = MonoFontFamily
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isDebugExpanded) "Журнал и диагностика" else "Журнал событий",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            val previewLine = logs.lastOrNull() ?: "Событий пока нет"
+                            Text(
+                                text = previewLine,
+                                fontSize = 10.sp,
+                                fontFamily = MonoFontFamily,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(
-                            onClick = { isDebugExpanded = !isDebugExpanded },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            modifier = Modifier
-                                .heightIn(min = 36.dp)
-                                .testTag("diagnostics_toggle")
-                        ) {
-                            Text(
-                                text = if (isDebugExpanded) "СКРЫТЬ JSON" else "ДИАГНОСТИКА",
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF58A6FF)
-                            )
-                        }
-                        IconButton(
-                            onClick = { viewModel.clearLogs() },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("clear_logs_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Delete,
-                                contentDescription = "Очистить журнал",
-                                tint = Color(0xFF8B949E),
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
+                        Text(
+                            text = if (isDebugExpanded) "Свернуть" else "Диагностика",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            imageVector = if (isDebugExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (isDebugExpanded) "Свернуть диагностику" else "Открыть диагностику",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
 
@@ -265,137 +219,177 @@ fun DashboardScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(bottom = 8.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF0D1117))
-                            .padding(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                            .padding(top = 6.dp, bottom = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            "Версия ядра: $singBoxVersion",
-                            fontSize = 10.sp,
-                            color = Color(0xFFC9D1D9),
-                            fontFamily = MonoFontFamily
-                        )
-                        Text(
-                            "PID: ${if (singBoxPid > 0) "$singBoxPid" else "Нет"} • TUN FD: ${if (tunFd > 0) "$tunFd" else "Закрыт"} • MTU: $activeMtuSummary",
-                            fontSize = 10.sp,
-                            color = Color(0xFFC9D1D9),
-                            fontFamily = MonoFontFamily
-                        )
-                        Text(
-                            "Последний вывод: ${singBoxLastOutput.ifEmpty { "Нет" }}",
-                            fontSize = 10.sp,
-                            color = Color(0xFF8B949E),
-                            fontFamily = MonoFontFamily,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        // Core telemetry summary
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.12f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    text = "Ядро: ${singBoxVersion.ifBlank { "не определено" }}",
+                                    fontSize = 11.sp,
+                                    fontFamily = MonoFontFamily,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "PID: ${if (singBoxPid > 0) "$singBoxPid" else "—"} • TUN: ${if (tunFd > 0) "FD $tunFd" else "закрыт"} • MTU: $activeMtuSummary",
+                                    fontSize = 11.sp,
+                                    fontFamily = MonoFontFamily,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (singBoxLastOutput.isNotBlank()) {
+                                    Text(
+                                        text = "Вывод: $singBoxLastOutput",
+                                        fontSize = 10.sp,
+                                        fontFamily = MonoFontFamily,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
+                        // Action row: Share .txt report, Copy redacted text, Clear log
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
+                            if (onShareDiagnostics != null) {
+                                Button(
+                                    onClick = onShareDiagnostics,
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("share_debug_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Share,
+                                        contentDescription = "Поделиться отчётом",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Отчёт (.txt)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+
                             OutlinedButton(
-                                onClick = {
-                                    val logLines = singBoxOutputLog.joinToString("\n")
-                                    val debugText = """
-                                        === ДИАГНОСТИКА VLESSOK ===
-                                        Версия ядра: $singBoxVersion
-                                        Режим: $routingMode (правил: ${routingRules.size})
-                                        PID: ${if (singBoxPid > 0) "$singBoxPid" else "Не запущен"}
-                                        TUN fd: ${if (tunFd > 0) "$tunFd" else "Закрыт"}
-                                        MTU: $activeMtuSummary
-                                        Задержка: ${latencyMs?.let { "$it мс" } ?: "н/д"}
-                                        
-                                        === КОНФИГУРАЦИЯ ===
-                                        ${lastGeneratedConfig.ifEmpty { "Нет конфигурации" }}
-                                        
-                                        === ПОСЛЕДНИЕ СТРОКИ ЯДРА И TUN2SOCKS ===
-                                        ${logLines.ifEmpty { "Нет записей" }}
-                                    """.trimIndent()
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    clipboard.setPrimaryClip(ClipData.newPlainText("vlessok_debug", debugText))
-                                    onShowMessage("Отладочная информация скопирована")
-                                },
+                                onClick = performCopyDiagnostics,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 40.dp)
-                                    .testTag("copy_debug_button"),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("copy_debug_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.ContentCopy,
-                                    contentDescription = "Копировать отчёт",
-                                    modifier = Modifier.size(13.dp),
-                                    tint = Color(0xFF58A6FF)
+                                    contentDescription = "Копировать диагностику",
+                                    modifier = Modifier.size(15.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Копировать диагностику и JSON", fontSize = 11.sp, color = Color(0xFF58A6FF))
+                                Text("Копировать", fontSize = 12.sp)
+                            }
+
+                            IconButton(
+                                onClick = { viewModel.clearLogs() },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("clear_logs_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DeleteOutline,
+                                    contentDescription = "Очистить журнал",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
                             }
                         }
-                    }
-                }
 
-                HorizontalDivider(color = Color(0xFF30363D), thickness = 1.dp)
-                Spacer(modifier = Modifier.height(6.dp))
-
-                val lazyListState = rememberLazyListState()
-                LaunchedEffect(logs.size) {
-                    if (logs.isNotEmpty()) {
-                        lazyListState.animateScrollToItem(logs.size - 1)
-                    }
-                }
-
-                LazyColumn(
-                    state = lazyListState,
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    if (logs.isEmpty()) {
-                        item {
-                            Text(
-                                text = "Туннель отключён. Нажмите «Подключить» ниже или добавьте профиль VLESS / Hysteria 2.",
-                                color = Color(0xFF8B949E),
-                                fontSize = 11.sp,
-                                fontFamily = MonoFontFamily
-                            )
+                        // Scrollable real-time log feed
+                        val lazyListState = rememberLazyListState()
+                        LaunchedEffect(logs.size) {
+                            if (logs.isNotEmpty()) {
+                                lazyListState.animateScrollToItem(logs.size - 1)
+                            }
                         }
-                    } else {
-                        items(logs) { logLine ->
-                            val isError = logLine.contains("ОШИБКА", ignoreCase = true) ||
-                                logLine.contains("ERROR", ignoreCase = true) ||
-                                logLine.contains("Сбой", ignoreCase = true)
-                            Text(
-                                text = logLine,
-                                color = if (isError) Color(0xFFF85149) else Color(0xFFC9D1D9),
-                                fontSize = 11.sp,
-                                fontFamily = MonoFontFamily,
-                                modifier = Modifier.padding(vertical = 1.dp)
-                            )
+
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.12f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = true)
+                        ) {
+                            LazyColumn(
+                                state = lazyListState,
+                                contentPadding = PaddingValues(10.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                if (logs.isEmpty()) {
+                                    item {
+                                        Text(
+                                            text = "Журнал пуст. Все ваши действия и события VPN будут записываться сюда.",
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontSize = 11.sp,
+                                            fontFamily = MonoFontFamily
+                                        )
+                                    }
+                                } else {
+                                    items(logs) { logLine ->
+                                        val isError = logLine.contains("ОШИБКА", ignoreCase = true) ||
+                                            logLine.contains("ERROR", ignoreCase = true) ||
+                                            logLine.contains("Сбой", ignoreCase = true)
+                                        Text(
+                                            text = logLine,
+                                            color = if (isError) {
+                                                MaterialTheme.colorScheme.error
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
+                                            fontSize = 11.sp,
+                                            fontFamily = MonoFontFamily,
+                                            modifier = Modifier.padding(vertical = 1.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Actionable hint when RULE mode has no PROXY rules
-        val hasProxyRules = routingRules.any { it.action == RoutingRule.ACTION_PROXY }
-        if (routingMode == "RULE" && !hasProxyRules) {
+        // 5. Actionable hint when RULE mode has no PROXY rules
+        if (routingMode == "RULE" && proxyRulesCount == 0) {
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("empty_rule_mode_hint"),
-                shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.38f)
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "В режиме RULE не выбраны правила VPN — весь трафик идёт напрямую.",
+                        text = "В режиме RULE не выбраны правила — трафик идёт напрямую.",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f).padding(end = 6.dp)
@@ -403,25 +397,25 @@ fun DashboardScreen(
                     if (onNavigateToRules != null) {
                         TextButton(
                             onClick = onNavigateToRules,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            modifier = Modifier.heightIn(min = 36.dp)
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
                         ) {
-                            Text("Правила", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("Правила", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     } else {
                         TextButton(
                             onClick = { viewModel.setRoutingMode("GLOBAL") },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                            modifier = Modifier.heightIn(min = 36.dp)
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
                         ) {
-                            Text("GLOBAL", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("GLOBAL", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
         }
 
-        // 4. Lower Thumb Zone: Ping + Protocol Chips
+        // 6. Lower Thumb Zone: Ping + Protocol Chips
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -433,7 +427,7 @@ fun DashboardScreen(
                 else -> "Нет ответа"
             }
             InfoChip(
-                label = "Задержка (нажмите)",
+                label = "Задержка",
                 value = latencyText,
                 icon = Icons.Default.Speed,
                 onClick = { viewModel.measureLatency() },
@@ -455,7 +449,7 @@ fun DashboardScreen(
             )
         }
 
-        // 5. Lower Thumb Zone: Server Selector Dropdown
+        // 7. Lower Thumb Zone: Server Selector Dropdown
         Box(modifier = Modifier.fillMaxWidth()) {
             Card(
                 modifier = Modifier
@@ -468,12 +462,15 @@ fun DashboardScreen(
                         }
                     }
                     .testTag("profile_selector_card"),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.18f))
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -484,7 +481,7 @@ fun DashboardScreen(
                     Spacer(modifier = Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Выбранный сервер",
+                            text = "Сервер",
                             fontSize = 10.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -548,7 +545,7 @@ fun DashboardScreen(
             }
         }
 
-        // 6. Bottom Thumb Control Dock: RULE / GLOBAL Switcher + Connect Button
+        // 8. Bottom Thumb Control Dock: RULE / GLOBAL Switcher + Connect Button
         BottomControlDock(
             vpnState = vpnState,
             routingMode = routingMode,

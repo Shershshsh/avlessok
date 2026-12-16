@@ -12,6 +12,7 @@ import com.example.data.RoutingRuleRepository
 import com.example.data.RulePreset
 import com.example.data.RulePresetEngine
 import com.example.data.VlessProfile
+import com.example.log.VpnLogger
 import com.example.network.LatencyChecker
 import com.example.network.SubscriptionFetcher
 import com.example.network.TrafficFormatter
@@ -361,6 +362,40 @@ class ExampleRobolectricTest {
         val storedAfterOff = database.routingRuleDao().getAllRules()
         assertFalse(RulePresetEngine.isActive(RulePreset.YOUTUBE, storedAfterOff))
         assertTrue(storedAfterOff.isEmpty())
+
+        // When ChatGPT app is NOT installed on device, AI_SERVICES resolves domains only (no phantom package)
+        val aiSpecs = RulePresetEngine.resolveRules(RulePreset.AI_SERVICES, installed)
+        assertFalse(aiSpecs.any { it.type == RoutingRule.TYPE_PROCESS })
+        assertTrue(aiSpecs.any { it.type == RoutingRule.TYPE_DOMAIN && it.value == "chatgpt.com" })
+        for (spec in aiSpecs) {
+            ruleRepo.insertRuleWithNormalization(spec.type, spec.value, spec.action)
+        }
+        val aiStored = database.routingRuleDao().getAllRules()
+        assertTrue(RulePresetEngine.isActive(RulePreset.AI_SERVICES, aiStored))
+    }
+
+    @Test
+    fun `VpnLogger persists logs, redacts secrets, and exports diagnostic file`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        VpnLogger.clear()
+        VpnLogger.init(context)
+        VpnLogger.logAction("Тест", "Проверка записи действия в файл")
+        VpnLogger.logCrashTrace("java.lang.RuntimeException: boom")
+
+        val reportFile = VpnLogger.exportDiagnosticReportFile(
+            context = context,
+            diagnosticSections = listOf(
+                "JSON" to """{"uuid":"a5b4793b-eaed-4687-8b24-ee5e82ecab89","public_key":"tjB9HTTbl3MdhSDhYfdto9MPDILiCSLV2rESi1L5qE0"}"""
+            )
+        )
+        assertTrue(reportFile.exists())
+        val content = reportFile.readText()
+        assertTrue(content.contains("Проверка записи действия в файл"))
+        assertTrue(content.contains("FATAL CRASH TRACE"))
+        assertFalse(content.contains("a5b4793b-eaed-4687-8b24-ee5e82ecab89"))
+        assertFalse(content.contains("tjB9HTTbl3MdhSDhYfdto9MPDILiCSLV2rESi1L5qE0"))
+        assertTrue(content.contains("a5b4****ab89"))
+        assertTrue(content.contains("tjB9****5qE0"))
     }
 
     @Test

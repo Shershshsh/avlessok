@@ -75,7 +75,7 @@ fun ImportProfileDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Вставьте vless://, hysteria2://, hy2://, Base64-список или URL подписки (https://...).",
+                    text = "Вставьте vless://, hysteria2://, hy2://, URL подписки или даже целое сообщение с ключами — ссылки найдутся автоматически.",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -217,6 +217,7 @@ fun EditProfileDialog(
     val isAuthValid = if (isHysteria2) uuid.isNotBlank() else VlessUrlParser.isValidUuid(uuid)
     val isPbkValid = isHysteria2 || security != "reality" || pbk.isNotBlank()
     val isObfsValid = !isHysteria2 || obfsType != "salamander" || obfsPassword.isNotBlank()
+    val isMportValid = !isHysteria2 || VlessUrlParser.isValidMport(mport)
     val isExtraValid = remember(extra, isXhttp) {
         if (!isXhttp || extra.isBlank()) {
             true
@@ -224,7 +225,7 @@ fun EditProfileDialog(
             runCatching { JSONObject(extra.trim()) }.isSuccess
         }
     }
-    val isValid = server.isNotBlank() && isPortValid && isAuthValid && isPbkValid && isObfsValid && isExtraValid
+    val isValid = server.isNotBlank() && isPortValid && isAuthValid && isPbkValid && isObfsValid && isMportValid && isExtraValid
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -310,6 +311,10 @@ fun EditProfileDialog(
                         onValueChange = { mport = it },
                         label = { Text("Port Hopping / mport (опционально)") },
                         placeholder = { Text("20000-50000") },
+                        isError = !isMportValid,
+                        supportingText = if (!isMportValid) {
+                            { Text("Формат: 20000-50000 или 20000-30000,40000", fontSize = 11.sp) }
+                        } else null,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("edit_profile_mport")
                     )

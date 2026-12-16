@@ -12,6 +12,7 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.AppDatabase
 import com.example.data.VlessPreferencesRepository
+import com.example.log.VpnLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -101,19 +102,26 @@ class VlessTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
+        VpnLogger.init(applicationContext)
         val status = VlessVpnService.vpnState.value
         if (status == VlessVpnService.ConnectionStatus.CONNECTED ||
             status == VlessVpnService.ConnectionStatus.CONNECTING
         ) {
+            VpnLogger.logAction("Плитка", "Нажата плитка быстрых настроек: остановка VPN")
             val stopIntent = Intent(this, VlessVpnService::class.java).apply {
                 action = VlessVpnService.ACTION_STOP
             }
-            startService(stopIntent)
+            try {
+                startService(stopIntent)
+            } catch (e: Exception) {
+                VpnLogger.log("Не удалось остановить VPN с плитки: ${e.message}")
+            }
             return
         }
 
         if (status == VlessVpnService.ConnectionStatus.DISCONNECTED) {
             if (VpnService.prepare(this) != null) {
+                VpnLogger.logAction("Плитка", "Нет разрешения VPN — открытие приложения")
                 openAppScreen()
                 return
             }
@@ -123,22 +131,28 @@ class VlessTileService : TileService() {
                 val db = AppDatabase.getDatabase(applicationContext)
                 val selected = db.profileDao().getSelectedProfile()
                 if (selected == null) {
+                    VpnLogger.logAction("Плитка", "Профиль не выбран — открытие приложения")
                     openAppScreen()
                     return@launch
                 }
                 val settings = VlessPreferencesRepository(applicationContext).settingsFlow.first()
+                VpnLogger.logAction("Плитка", "Запуск VPN с плитки: профиль «${selected.name}», режим ${settings.routingMode}")
                 val intent = Intent(applicationContext, VlessVpnService::class.java).apply {
                     action = VlessVpnService.ACTION_START
                     putExtra(VlessVpnService.EXTRA_PROFILE_ID, selected.id)
                     putExtra(VlessVpnService.EXTRA_ROUTING_MODE, settings.routingMode)
                     putExtra(VlessVpnService.EXTRA_DNS_LEAK, settings.dnsLeakProtection)
                     putExtra(VlessVpnService.EXTRA_BLOCK_IPV6, settings.blockIpv6)
-                    putExtra(VlessVpnService.EXTRA_MTU, settings.mtu)
+                    putExtra(VlessVpnService.EXTRA_MTU, com.example.network.MtuDetector.AUTO_MTU)
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(intent)
-                } else {
-                    startService(intent)
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        startForegroundService(intent)
+                    } else {
+                        startService(intent)
+                    }
+                } catch (e: Exception) {
+                    VpnLogger.log("Не удалось запустить VPN с плитки: ${e.message}")
                 }
             }
         }

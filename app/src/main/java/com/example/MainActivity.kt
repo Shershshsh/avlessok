@@ -21,10 +21,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Menu
@@ -93,38 +96,19 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == RESULT_OK) {
-            VpnLogger.log("Системное разрешение VPN получено.")
+            VpnLogger.logAction("VPN", "Системное разрешение VPN получено")
             val active = viewModel.selectedProfile.value
             if (active != null) {
                 viewModel.startVpnServiceDirectly(this, active.id)
             }
         } else {
-            VpnLogger.log("ВНИМАНИЕ: Пользователь отклонил разрешение VPN.")
+            VpnLogger.logAction("VPN", "Пользователь отклонил системное разрешение VPN")
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        val originalHandler = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            android.util.Log.e("VLESSOK_FATAL", "CRASH in $thread: ${throwable.message}", throwable)
-            val sw = StringWriter()
-            throwable.printStackTrace(PrintWriter(sw))
-            val trace = sw.toString()
-            try {
-                getSharedPreferences("vlessok_prefs", Context.MODE_PRIVATE)
-                    .edit()
-                    .putString("last_crash_trace", trace)
-                    .commit()
-            } catch (_: Throwable) {
-            }
-            if (originalHandler != null) {
-                originalHandler.uncaughtException(thread, throwable)
-            } else {
-                kotlin.system.exitProcess(1)
-            }
-        }
-
         super.onCreate(savedInstanceState)
+        VpnLogger.init(applicationContext)
         enableEdgeToEdge()
 
         try {
@@ -142,24 +126,39 @@ class MainActivity : ComponentActivity() {
             dispatchDeepLinkIfPresent(intent)
         } catch (e: Throwable) {
             initException = e
+            VpnLogger.logError("Инициализация", "MainActivity.onCreate", e)
             android.util.Log.e("MainActivity", "Critical initialization failed", e)
         }
 
         setContent {
             MyApplicationTheme {
-                val dbgPrefs = remember { getSharedPreferences("vlessok_prefs", Context.MODE_PRIVATE) }
-                var showCrashTrace by remember { mutableStateOf(dbgPrefs.getString("last_crash_trace", null)) }
+                val dbgPrefs = remember { getSharedPreferences(VlessokApplication.PREFS_NAME, Context.MODE_PRIVATE) }
+                var showCrashTrace by remember { mutableStateOf(dbgPrefs.getString(VlessokApplication.KEY_LAST_CRASH_TRACE, null)) }
 
                 when {
                     showCrashTrace != null -> {
+                        val safeTrace = showCrashTrace ?: ""
                         CrashDiagnosticsScreen(
-                            trace = showCrashTrace ?: "",
+                            trace = safeTrace,
                             onCopy = {
                                 val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                clipboard.setPrimaryClip(ClipData.newPlainText("vlessok_crash", showCrashTrace))
+                                clipboard.setPrimaryClip(ClipData.newPlainText("vlessok_crash", VpnLogger.redactSecrets(safeTrace)))
+                            },
+                            onShare = {
+                                val shareIntent = runCatching {
+                                    VpnLogger.createShareLogIntent(
+                                        this@MainActivity,
+                                        listOf("Crash Stack Trace" to safeTrace)
+                                    )
+                                }.getOrNull()
+                                if (shareIntent != null) {
+                                    runCatching {
+                                        startActivity(Intent.createChooser(shareIntent, "Отправить отчёт о сбое"))
+                                    }
+                                }
                             },
                             onRetry = {
-                                dbgPrefs.edit().remove("last_crash_trace").apply()
+                                dbgPrefs.edit().remove(VlessokApplication.KEY_LAST_CRASH_TRACE).apply()
                                 showCrashTrace = null
                                 recreate()
                             }
@@ -212,6 +211,13 @@ private fun MainAppShell(
     var currentTab by rememberSaveable { mutableStateOf(AppTab.DASHBOARD) }
     val snackbarHostState = remember { SnackbarHostState() }
 
+    val navigateToTab: (AppTab) -> Unit = { target ->
+        if (currentTab != target) {
+            currentTab = target
+            VpnLogger.logAction("Навигация", "Вкладка: ${target.route}")
+        }
+    }
+
     val hasNotificationPermission = remember {
         mutableStateOf(
             Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
@@ -237,6 +243,7 @@ private fun MainAppShell(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasNotificationPermission.value = granted
+        VpnLogger.logAction("Настройки", "Разрешение уведомлений: ${if (granted) "выдано" else "отклонено"}")
         scope.launch {
             snackbarHostState.showSnackbar(
                 if (granted) "Уведомления о статусе VPN включены."
@@ -284,13 +291,15 @@ private fun MainAppShell(
     }
 
     val onOpenAppSettingsScreen: () -> Unit = {
+        VpnLogger.logAction("Настройки", "Открыты системные настройки приложения")
         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
             data = Uri.fromParts("package", context.packageName, null)
         }
-        context.startActivity(intent)
+        runCatching { context.startActivity(intent) }
     }
 
     val onOpenVpnSystemSettings: () -> Unit = {
+        VpnLogger.logAction("Настройки", "Открыты системные настройки VPN Android")
         try {
             context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
         } catch (_: Exception) {
@@ -300,6 +309,7 @@ private fun MainAppShell(
 
     var showManualTileGuide by remember { mutableStateOf(false) }
     val onRequestPinQuickTile: () -> Unit = {
+        VpnLogger.logAction("Настройки", "Запрошено добавление плитки в шторку")
         val launched = VlessTileService.requestPinTile(context) { message ->
             scope.launch { snackbarHostState.showSnackbar(message) }
         }
@@ -310,6 +320,26 @@ private fun MainAppShell(
 
     val onShowMessage: (String) -> Unit = { msg ->
         scope.launch { snackbarHostState.showSnackbar(msg) }
+    }
+
+    val onCopyDiagnostics: () -> Unit = {
+        val text = viewModel.buildRedactedDiagnosticsText()
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("vlessok_diagnostics", text))
+        onShowMessage("Диагностика скопирована (ключи скрыты)")
+    }
+
+    val onShareDiagnostics: () -> Unit = {
+        val shareIntent = viewModel.createShareDiagnosticsIntent(context)
+        if (shareIntent != null) {
+            try {
+                context.startActivity(Intent.createChooser(shareIntent, "Отправить отчёт vlessok"))
+            } catch (_: Exception) {
+                onShowMessage("Не найдено приложение для отправки отчёта.")
+            }
+        } else {
+            onShowMessage("Не удалось подготовить файл отчёта.")
+        }
     }
 
     val pendingDeepLink by viewModel.pendingDeepLinkUri.collectAsStateWithLifecycle()
@@ -392,7 +422,7 @@ private fun MainAppShell(
 
     // Return to Dashboard on system Back when viewing secondary tabs
     BackHandler(enabled = currentTab != AppTab.DASHBOARD) {
-        currentTab = AppTab.DASHBOARD
+        navigateToTab(AppTab.DASHBOARD)
     }
 
     LaunchedEffect(Unit) {
@@ -419,7 +449,7 @@ private fun MainAppShell(
                         val selected = currentTab == tab
                         NavigationRailItem(
                             selected = selected,
-                            onClick = { currentTab = tab },
+                            onClick = { navigateToTab(tab) },
                             icon = {
                                 Icon(
                                     imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
@@ -446,10 +476,12 @@ private fun MainAppShell(
                         TabContent(
                             currentTab = currentTab,
                             viewModel = viewModel,
-                            onNavigateToProfiles = { currentTab = AppTab.PROFILES },
-                            onNavigateToRules = { currentTab = AppTab.RULES },
+                            onNavigateToProfiles = { navigateToTab(AppTab.PROFILES) },
+                            onNavigateToRules = { navigateToTab(AppTab.RULES) },
                             onToggleConnection = onConnectClick,
                             onShowMessage = onShowMessage,
+                            onCopyDiagnostics = onCopyDiagnostics,
+                            onShareDiagnostics = onShareDiagnostics,
                             notificationsGranted = hasNotificationPermission.value,
                             onRequestNotifications = onRequestNotificationsFromSettings,
                             onOpenAppSettings = onOpenAppSettingsScreen,
@@ -470,7 +502,7 @@ private fun MainAppShell(
                             val selected = currentTab == tab
                             NavigationBarItem(
                                 selected = selected,
-                                onClick = { currentTab = tab },
+                                onClick = { navigateToTab(tab) },
                                 icon = {
                                     Icon(
                                         imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
@@ -490,10 +522,12 @@ private fun MainAppShell(
                 TabContent(
                     currentTab = currentTab,
                     viewModel = viewModel,
-                    onNavigateToProfiles = { currentTab = AppTab.PROFILES },
-                    onNavigateToRules = { currentTab = AppTab.RULES },
+                    onNavigateToProfiles = { navigateToTab(AppTab.PROFILES) },
+                    onNavigateToRules = { navigateToTab(AppTab.RULES) },
                     onToggleConnection = onConnectClick,
                     onShowMessage = onShowMessage,
+                    onCopyDiagnostics = onCopyDiagnostics,
+                    onShareDiagnostics = onShareDiagnostics,
                     notificationsGranted = hasNotificationPermission.value,
                     onRequestNotifications = onRequestNotificationsFromSettings,
                     onOpenAppSettings = onOpenAppSettingsScreen,
@@ -514,6 +548,8 @@ private fun TabContent(
     onNavigateToRules: () -> Unit,
     onToggleConnection: () -> Unit,
     onShowMessage: (String) -> Unit,
+    onCopyDiagnostics: () -> Unit,
+    onShareDiagnostics: () -> Unit,
     notificationsGranted: Boolean,
     onRequestNotifications: () -> Unit,
     onOpenAppSettings: () -> Unit,
@@ -528,6 +564,8 @@ private fun TabContent(
             onNavigateToRules = onNavigateToRules,
             onToggleConnection = onToggleConnection,
             onShowMessage = onShowMessage,
+            onCopyDiagnostics = onCopyDiagnostics,
+            onShareDiagnostics = onShareDiagnostics,
             modifier = modifier
         )
         AppTab.PROFILES -> ProfilesScreen(
@@ -546,6 +584,8 @@ private fun TabContent(
             onOpenAppSettings = onOpenAppSettings,
             onRequestPinQuickTile = onRequestPinQuickTile,
             onOpenVpnSettings = onOpenVpnSettings,
+            onCopyDiagnostics = onCopyDiagnostics,
+            onShareDiagnostics = onShareDiagnostics,
             modifier = modifier
         )
     }
@@ -555,6 +595,7 @@ private fun TabContent(
 private fun CrashDiagnosticsScreen(
     trace: String,
     onCopy: () -> Unit,
+    onShare: () -> Unit,
     onRetry: () -> Unit
 ) {
     Surface(
@@ -566,7 +607,8 @@ private fun CrashDiagnosticsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(16.dp)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
                 text = "Диагностика сбоя vlessok",
@@ -574,13 +616,11 @@ private fun CrashDiagnosticsScreen(
                 color = MaterialTheme.colorScheme.onErrorContainer,
                 fontWeight = FontWeight.Bold
             )
-            Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Приложение восстановилось после критической ошибки. Ниже сохранён стек вызовов:",
+                text = "Приложение восстановилось после критической ошибки. Вы можете отправить отчёт разработчику (ключи скрыты автоматически):",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onErrorContainer
             )
-            Spacer(modifier = Modifier.height(10.dp))
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
@@ -589,7 +629,7 @@ private fun CrashDiagnosticsScreen(
                         color = MaterialTheme.colorScheme.surface,
                         shape = MaterialTheme.shapes.small
                     )
-                    .padding(8.dp)
+                    .padding(10.dp)
             ) {
                 item {
                     Text(
@@ -600,23 +640,42 @@ private fun CrashDiagnosticsScreen(
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(16.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
+                    onClick = onShare,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("share_crash_button")
+                ) {
+                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Отправить отчёт", fontSize = 13.sp)
+                }
+                OutlinedButton(
                     onClick = onCopy,
-                    modifier = Modifier.testTag("copy_crash_button")
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("copy_crash_button")
                 ) {
-                    Text("Копировать лог")
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Копировать", fontSize = 13.sp)
                 }
-                Button(
-                    onClick = onRetry,
-                    modifier = Modifier.testTag("retry_crash_button")
-                ) {
-                    Text("Очистить и повторить")
-                }
+            }
+            OutlinedButton(
+                onClick = onRetry,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("retry_crash_button")
+            ) {
+                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Очистить и запустить заново", fontSize = 13.sp)
             }
         }
     }

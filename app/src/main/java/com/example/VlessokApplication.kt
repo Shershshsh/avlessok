@@ -1,0 +1,61 @@
+package com.example
+
+import android.app.Application
+import android.content.Context
+import android.util.Log
+import com.example.log.VpnLogger
+import java.io.PrintWriter
+import java.io.StringWriter
+
+/**
+ * Application entry point ensuring persistent action/diagnostic logging and
+ * crash capture are active from process startup across UI, VPN Service, Tile, and BootReceiver.
+ */
+class VlessokApplication : Application() {
+
+    companion object {
+        const val PREFS_NAME = "vlessok_prefs"
+        const val KEY_LAST_CRASH_TRACE = "last_crash_trace"
+
+        @Volatile
+        private var crashHandlerInstalled = false
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        VpnLogger.init(applicationContext)
+        installCrashHandlerOnce()
+    }
+
+    private fun installCrashHandlerOnce() {
+        if (crashHandlerInstalled) return
+        crashHandlerInstalled = true
+
+        val originalHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            Log.e("VLESSOK_FATAL", "CRASH in ${thread.name}: ${throwable.message}", throwable)
+            val sw = StringWriter()
+            throwable.printStackTrace(PrintWriter(sw))
+            val trace = sw.toString()
+
+            try {
+                VpnLogger.logCrashTrace(trace)
+            } catch (_: Throwable) {
+            }
+
+            try {
+                getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_LAST_CRASH_TRACE, trace)
+                    .commit()
+            } catch (_: Throwable) {
+            }
+
+            if (originalHandler != null) {
+                originalHandler.uncaughtException(thread, throwable)
+            } else {
+                kotlin.system.exitProcess(1)
+            }
+        }
+    }
+}

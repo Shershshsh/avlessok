@@ -262,9 +262,38 @@ object VlessUrlParser {
         val firstError: String? = null
     )
 
+    private val EMBEDDED_URI_REGEX = Regex(
+        """(?i)(?:vless|hysteria2|hy2)://[^\s<>"'`]+"""
+    )
+
+    private val MPORT_TOKEN_REGEX = Regex("""^\d{1,5}(?:[-:]\d{1,5})?$""")
+
     /**
-     * Parses one or multiple vless://, hysteria2://, or hy2:// links from plain text
-     * or a Base64-encoded subscription payload.
+     * Validates a Hysteria 2 port-hopping specification such as "20000-50000" or "20000-30000,40000:45000,50000".
+     * Blank input is valid (means port hopping is disabled).
+     */
+    fun isValidMport(mport: String): Boolean {
+        val trimmed = mport.trim()
+        if (trimmed.isEmpty()) return true
+        val tokens = trimmed.split(',').map { it.trim() }
+        if (tokens.any { it.isEmpty() }) return false
+        return tokens.all { token ->
+            if (!MPORT_TOKEN_REGEX.matches(token)) return false
+            val sepIndex = token.indexOfFirst { it == '-' || it == ':' }
+            if (sepIndex == -1) {
+                val port = token.toIntOrNull() ?: return@all false
+                port in 1..65535
+            } else {
+                val start = token.substring(0, sepIndex).toIntOrNull() ?: return@all false
+                val end = token.substring(sepIndex + 1).toIntOrNull() ?: return@all false
+                start in 1..65535 && end in 1..65535 && start <= end
+            }
+        }
+    }
+
+    /**
+     * Parses one or multiple vless://, hysteria2://, or hy2:// links from plain text,
+     * messy chat/Telegram messages, or a Base64-encoded subscription payload.
      */
     fun parseMultiple(rawInput: String): BatchParseResult {
         val trimmed = rawInput.trim()
@@ -278,13 +307,40 @@ object VlessUrlParser {
             decodeBase64Payload(trimmed) ?: trimmed
         }
 
-        val lines = normalizedText
+        val rawLines = normalizedText
             .lineSequence()
             .map { it.trim() }
             .filter { it.isNotEmpty() && !it.startsWith("#") }
             .toList()
 
-        if (lines.isEmpty()) {
+        if (rawLines.isEmpty()) {
+            return BatchParseResult(emptyList(), 1, "Не найдено ни одной ссылки vless:// или hysteria2://.")
+        }
+
+        val hasAnyScheme = containsSupportedScheme(normalizedText)
+        val candidates = mutableListOf<String>()
+
+        if (hasAnyScheme) {
+            for (line in rawLines) {
+                if (isSupportedProfileUri(line)) {
+                    // Preserve full line so spaces in #alias fragments stay intact
+                    candidates.add(line)
+                } else if (containsSupportedScheme(line)) {
+                    EMBEDDED_URI_REGEX.findAll(line).forEach { match ->
+                        val cleaned = match.value.trimEnd('.', ',', ';', ')', ']', '}')
+                        if (cleaned.isNotEmpty()) candidates.add(cleaned)
+                    }
+                } else if (line.contains("://")) {
+                    // Unsupported URI scheme (e.g. bad://, vmess://) still counts as an error
+                    candidates.add(line)
+                }
+                // Pure prose lines without URI schemes in Telegram/chat messages are skipped quietly
+            }
+        } else {
+            candidates.addAll(rawLines)
+        }
+
+        if (candidates.isEmpty()) {
             return BatchParseResult(emptyList(), 1, "Не найдено ни одной ссылки vless:// или hysteria2://.")
         }
 
@@ -292,8 +348,8 @@ object VlessUrlParser {
         var errorCount = 0
         var firstError: String? = null
 
-        for (line in lines) {
-            when (val res = parseWithResult(line)) {
+        for (candidate in candidates) {
+            when (val res = parseWithResult(candidate)) {
                 is ParseResult.Success -> profiles.add(res.profile)
                 is ParseResult.Error -> {
                     errorCount++

@@ -101,10 +101,10 @@ fun ProfilesScreen(
                         OutlinedButton(
                             onClick = { viewModel.refreshAllSubscriptions() },
                             enabled = !isAnySubRefreshing,
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             modifier = Modifier
-                                .heightIn(min = 36.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("refresh_all_subscriptions_button")
                         ) {
                             if (isAnySubRefreshing) {
@@ -116,11 +116,11 @@ fun ProfilesScreen(
                                 Icon(
                                     imageVector = Icons.Default.Sync,
                                     contentDescription = "Обновить все подписки",
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(text = "Подписки", fontSize = 11.sp)
+                            Text(text = "Подписки", fontSize = 12.sp)
                         }
                     }
 
@@ -128,10 +128,10 @@ fun ProfilesScreen(
                         OutlinedButton(
                             onClick = { viewModel.pingAllProfiles() },
                             enabled = !isPingingAll,
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier
-                                .heightIn(min = 36.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("ping_all_profiles_button")
                         ) {
                             if (isPingingAll) {
@@ -143,13 +143,13 @@ fun ProfilesScreen(
                                 Icon(
                                     imageVector = Icons.Default.Speed,
                                     contentDescription = "Проверить пинг всех серверов",
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = if (isPingingAll) "Проверка..." else "Пинг всех",
-                                fontSize = 11.sp
+                                fontSize = 12.sp
                             )
                         }
                     }
@@ -157,11 +157,34 @@ fun ProfilesScreen(
             }
 
             Text(
-                text = "Поддерживаются VLESS (Reality, XHTTP, WS, gRPC) и Hysteria 2. При активном VPN выбор сервера переключает туннель автоматически.",
+                text = "Поддерживаются VLESS, Hysteria 2 и подписки. Выбор сервера при активном VPN переключает туннель автоматически.",
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
+                modifier = Modifier.padding(top = 4.dp, bottom = 10.dp)
             )
+
+            val hasReachablePing = remember(profileLatencies) {
+                profileLatencies.values.any { it != null }
+            }
+            if (hasReachablePing && allProfiles.size > 1) {
+                FilledTonalButton(
+                    onClick = { viewModel.selectFastestProfile() },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                        .heightIn(min = 48.dp)
+                        .testTag("select_fastest_profile_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Bolt,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Выбрать самый быстрый сервер", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                }
+            }
 
             if (allProfiles.isEmpty() && allSubscriptions.isEmpty()) {
                 Box(
@@ -170,7 +193,10 @@ fun ProfilesScreen(
                         .weight(1f),
                     contentAlignment = Alignment.Center
                 ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(horizontal = 24.dp)
+                    ) {
                         Icon(
                             imageVector = Icons.Default.Lock,
                             contentDescription = "Нет профилей",
@@ -179,16 +205,40 @@ fun ProfilesScreen(
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = "Нет сохранённых профилей",
+                            text = "Нет сохранённых серверов",
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurface
                         )
-                        Spacer(modifier = Modifier.height(4.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "Нажмите «Добавить ключ», чтобы вставить vless://, hy2:// или URL подписки",
+                            text = "Скопируйте ключ vless://, hy2://, ссылку подписки или целое сообщение из Telegram и нажмите кнопку ниже.",
                             fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
                         )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Button(
+                            onClick = {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                val clip = clipboard.primaryClip
+                                val clipText = if (clip != null && clip.itemCount > 0) {
+                                    clip.getItemAt(0).coerceToText(context)?.toString()?.trim().orEmpty()
+                                } else ""
+                                if (clipText.isNotEmpty()) {
+                                    viewModel.addProfileFromUrl(clipText)
+                                } else {
+                                    onShowMessage("Буфер обмена пуст — откройте «Добавить ключ».")
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("empty_paste_profile_button")
+                        ) {
+                            Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Вставить ключ из буфера", fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             } else {

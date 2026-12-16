@@ -167,9 +167,9 @@ fun RulesScreen(
                     )
                     TextButton(
                         onClick = { viewModel.setRoutingMode("RULE") },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         modifier = Modifier
-                            .heightIn(min = 36.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("switch_to_rule_mode_button")
                     ) {
                         Text(
@@ -277,9 +277,9 @@ fun RulesScreen(
                     )
                     TextButton(
                         onClick = { viewModel.clearAppRules() },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         modifier = Modifier
-                            .heightIn(min = 36.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("clear_app_rules_button")
                     ) {
                         Text("Сбросить", fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -319,10 +319,14 @@ fun RulesScreen(
                     Box {
                         OutlinedCard(
                             onClick = { typeDropdownExpanded = true },
-                            modifier = Modifier.testTag("rule_type_selector")
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("rule_type_selector")
                         ) {
                             Row(
-                                modifier = Modifier.padding(vertical = 6.dp, horizontal = 10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .padding(vertical = 6.dp, horizontal = 12.dp),
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -499,13 +503,15 @@ fun RulesScreen(
             if (routingRules.isNotEmpty()) {
                 TextButton(
                     onClick = { showClearConfirm = true },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    modifier = Modifier.testTag("clear_all_rules_button")
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("clear_all_rules_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.DeleteSweep,
                         contentDescription = null,
-                        modifier = Modifier.size(15.dp),
+                        modifier = Modifier.size(16.dp),
                         tint = MaterialTheme.colorScheme.error
                     )
                     Spacer(modifier = Modifier.width(4.dp))
@@ -539,11 +545,6 @@ fun RulesScreen(
                     RuleItemCard(
                         rule = rule,
                         installedApps = installedApps,
-                        onConvertLegacyToVpn = if (rule.action == RoutingRule.ACTION_DIRECT) {
-                            { viewModel.addRoutingRule(rule.type, rule.value, RoutingRule.ACTION_PROXY) }
-                        } else {
-                            null
-                        },
                         onDelete = { viewModel.deleteRoutingRule(rule) }
                     )
                 }
@@ -570,7 +571,6 @@ private fun actionBadgeLabel(action: String): String = when (action) {
 fun RuleItemCard(
     rule: RoutingRule,
     installedApps: List<InstalledApp>,
-    onConvertLegacyToVpn: (() -> Unit)? = null,
     onDelete: () -> Unit
 ) {
     val actionColor = when (rule.action) {
@@ -592,7 +592,7 @@ fun RuleItemCard(
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(10.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
     ) {
@@ -666,37 +666,19 @@ fun RuleItemCard(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (onConvertLegacyToVpn != null) {
-                    Surface(
-                        onClick = onConvertLegacyToVpn,
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                        modifier = Modifier.testTag("rule_badge_${rule.id}")
-                    ) {
-                        Text(
-                            text = "В VPN",
-                            color = MaterialTheme.colorScheme.primary,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
-                    }
-                } else {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = actionColor.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, actionColor.copy(alpha = 0.35f)),
-                        modifier = Modifier.testTag("rule_badge_${rule.id}")
-                    ) {
-                        Text(
-                            text = actionBadgeLabel(rule.action),
-                            color = actionColor,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
-                    }
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = actionColor.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, actionColor.copy(alpha = 0.35f)),
+                    modifier = Modifier.testTag("rule_badge_${rule.id}")
+                ) {
+                    Text(
+                        text = actionBadgeLabel(rule.action),
+                        color = actionColor,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
                 }
 
                 Spacer(modifier = Modifier.width(4.dp))

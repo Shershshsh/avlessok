@@ -1,19 +1,14 @@
 package com.example.vpn
 
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
-import androidx.core.app.NotificationCompat
-import com.example.MainActivity
-import com.example.R
 import com.example.data.AppDatabase
 import com.example.data.VlessPreferencesRepository
 import com.example.log.VpnLogger
+import com.example.network.MtuDetector
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -36,19 +31,20 @@ class BootReceiver : BroadcastReceiver() {
 
         val pendingResult = goAsync()
         val appContext = context.applicationContext
+        VpnLogger.init(appContext)
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 val settings = VlessPreferencesRepository(appContext).settingsFlow.first()
                 if (!settings.autoConnectOnBoot) return@launch
 
                 if (VpnService.prepare(appContext) != null) {
-                    VpnLogger.log("Автозапуск пропущен: требуется подтверждение разрешения VPN.")
+                    VpnLogger.logAction("Автозапуск", "Пропущен: требуется подтверждение разрешения VPN.")
                     return@launch
                 }
 
                 val selected = AppDatabase.getDatabase(appContext).profileDao().getSelectedProfile()
                 if (selected == null) {
-                    VpnLogger.log("Автозапуск пропущен: нет выбранного профиля.")
+                    VpnLogger.logAction("Автозапуск", "Пропущен: нет выбранного профиля.")
                     return@launch
                 }
 
@@ -58,7 +54,7 @@ class BootReceiver : BroadcastReceiver() {
                     putExtra(VlessVpnService.EXTRA_ROUTING_MODE, settings.routingMode)
                     putExtra(VlessVpnService.EXTRA_DNS_LEAK, settings.dnsLeakProtection)
                     putExtra(VlessVpnService.EXTRA_BLOCK_IPV6, settings.blockIpv6)
-                    putExtra(VlessVpnService.EXTRA_MTU, settings.mtu)
+                    putExtra(VlessVpnService.EXTRA_MTU, MtuDetector.AUTO_MTU)
                 }
 
                 try {
@@ -67,51 +63,16 @@ class BootReceiver : BroadcastReceiver() {
                     } else {
                         appContext.startService(startIntent)
                     }
-                    VpnLogger.log("Автозапуск VPN после перезагрузки: ${selected.name}")
+                    VpnLogger.logAction("Автозапуск", "VPN запущен после перезагрузки: ${selected.name}")
                 } catch (e: Exception) {
-                    // Android 14/15 may restrict background FGS start on BOOT_COMPLETED:
-                    // post a one-tap notification instead of crashing.
-                    VpnLogger.log("ОС ограничила фоновый автозапуск VPN (${e.javaClass.simpleName}) — показано уведомление.")
-                    postReconnectPromptNotification(appContext, selected.name)
+                    VpnLogger.logAction("Автозапуск", "ОС ограничила фоновый FGS (${e.javaClass.simpleName}) — показано уведомление.")
+                    VpnNotificationHelper.postReconnectPromptNotification(appContext, selected.name)
                 }
             } catch (e: Exception) {
-                VpnLogger.log("Ошибка автозапуска VPN: ${e.message}")
+                VpnLogger.logError("Автозапуск", "Ошибка автозапуска VPN", e)
             } finally {
                 pendingResult.finish()
             }
-        }
-    }
-
-    private fun postReconnectPromptNotification(context: Context, profileName: String) {
-        try {
-            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            val channelId = "vless_vpn_boot_channel"
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val channel = NotificationChannel(
-                    channelId,
-                    "Автозапуск VPN",
-                    NotificationManager.IMPORTANCE_DEFAULT
-                )
-                nm.createNotificationChannel(channel)
-            }
-            val openIntent = Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            }
-            val pi = PendingIntent.getActivity(
-                context,
-                48302,
-                openIntent,
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            )
-            val notification = NotificationCompat.Builder(context, channelId)
-                .setSmallIcon(R.drawable.ic_tile_vpn)
-                .setContentTitle("vlessok готов к подключению")
-                .setContentText("Нажмите, чтобы подключить профиль «$profileName»")
-                .setContentIntent(pi)
-                .setAutoCancel(true)
-                .build()
-            nm.notify(48302, notification)
-        } catch (_: Exception) {
         }
     }
 }

@@ -17,6 +17,7 @@ import java.util.Base64
 object SubscriptionFetcher {
 
     private const val MAX_PAYLOAD_BYTES = 5 * 1024 * 1024 // 5 MB safety limit
+    private const val MAX_REDIRECTS = 5
 
     data class SubscriptionMetadata(
         val title: String? = null,
@@ -100,47 +101,93 @@ object SubscriptionFetcher {
         }
     }
 
-    suspend fun fetch(url: String, timeoutMs: Int = 10_000): FetchResult = withContext(Dispatchers.IO) {
+    suspend fun fetch(
+        url: String,
+        timeoutMs: Int = 10_000,
+        fallbackProxyPort: Int? = null
+    ): FetchResult = withContext(Dispatchers.IO) {
         val cleanUrl = url.trim()
         if (!isSubscriptionUrl(cleanUrl)) {
             return@withContext FetchResult.Error("Подписка должна начинаться с https:// или http://")
         }
 
+        val directResult = fetchOnce(cleanUrl, timeoutMs, proxy = null)
+        if (directResult is FetchResult.Success || fallbackProxyPort == null) {
+            return@withContext directResult
+        }
+
+        val socksProxy = java.net.Proxy(
+            java.net.Proxy.Type.SOCKS,
+            java.net.InetSocketAddress("127.0.0.1", fallbackProxyPort)
+        )
+        val proxyResult = fetchOnce(cleanUrl, timeoutMs, proxy = socksProxy)
+        if (proxyResult is FetchResult.Success) proxyResult else directResult
+    }
+
+    private fun fetchOnce(
+        startUrl: String,
+        timeoutMs: Int,
+        proxy: java.net.Proxy?
+    ): FetchResult {
+        var currentUri = try {
+            URI(startUrl)
+        } catch (_: Exception) {
+            return FetchResult.Error("Некорректный URL подписки.")
+        }
+
         var conn: HttpURLConnection? = null
-        return@withContext try {
-            val uri = URI(cleanUrl)
-            conn = (uri.toURL().openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = timeoutMs
-                readTimeout = timeoutMs
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "vlessok/${BuildConfig.VERSION_NAME}")
+        return try {
+            for (redirects in 0..MAX_REDIRECTS) {
+                conn?.disconnect()
+                val url = currentUri.toURL()
+                conn = ((if (proxy != null) url.openConnection(proxy) else url.openConnection()) as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = timeoutMs
+                    readTimeout = timeoutMs
+                    instanceFollowRedirects = false
+                    setRequestProperty("User-Agent", "vlessok/${BuildConfig.VERSION_NAME}")
+                }
+
+                val code = conn.responseCode
+                if (code in setOf(301, 302, 303, 307, 308)) {
+                    val location = conn.getHeaderField("Location")?.trim()
+                    if (location.isNullOrEmpty() || redirects >= MAX_REDIRECTS) {
+                        return FetchResult.Error("Слишком много перенаправлений при загрузке подписки.")
+                    }
+                    val nextUri = currentUri.resolve(location)
+                    val scheme = nextUri.scheme?.lowercase()
+                    if (scheme != "http" && scheme != "https") {
+                        return FetchResult.Error("Неподдерживаемая схема перенаправления: $scheme")
+                    }
+                    currentUri = nextUri
+                    continue
+                }
+
+                if (code !in 200..299) {
+                    return FetchResult.Error("Сервер подписки вернул код $code")
+                }
+
+                val userInfo = parseUserInfoHeader(
+                    conn.getHeaderField("subscription-userinfo")
+                        ?: conn.getHeaderField("Subscription-Userinfo")
+                )
+                val title = parseProfileTitleHeader(
+                    conn.getHeaderField("profile-title")
+                        ?: conn.getHeaderField("Profile-Title")
+                )
+                val metadata = userInfo.copy(title = title)
+
+                val body = readLimitedUtf8(conn)
+                    ?: return FetchResult.Error("Ответ сервера подписки превышает допустимый размер (5 МБ).")
+
+                val parsed = VlessUrlParser.parseMultiple(body)
+                return if (parsed.profiles.isEmpty()) {
+                    FetchResult.Error(parsed.firstError ?: "В подписке не найдено ни одного VLESS или Hysteria 2 профиля.")
+                } else {
+                    FetchResult.Success(parsed.profiles, parsed.errorCount, metadata)
+                }
             }
-
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                return@withContext FetchResult.Error("Сервер подписки вернул код $code")
-            }
-
-            val userInfo = parseUserInfoHeader(
-                conn.getHeaderField("subscription-userinfo")
-                    ?: conn.getHeaderField("Subscription-Userinfo")
-            )
-            val title = parseProfileTitleHeader(
-                conn.getHeaderField("profile-title")
-                    ?: conn.getHeaderField("Profile-Title")
-            )
-            val metadata = userInfo.copy(title = title)
-
-            val body = readLimitedUtf8(conn)
-                ?: return@withContext FetchResult.Error("Ответ сервера подписки превышает допустимый размер (5 МБ).")
-
-            val parsed = VlessUrlParser.parseMultiple(body)
-            if (parsed.profiles.isEmpty()) {
-                FetchResult.Error(parsed.firstError ?: "В подписке не найдено ни одного VLESS или Hysteria 2 профиля.")
-            } else {
-                FetchResult.Success(parsed.profiles, parsed.errorCount, metadata)
-            }
+            FetchResult.Error("Слишком много перенаправлений при загрузке подписки.")
         } catch (e: Exception) {
             FetchResult.Error("Ошибка загрузки подписки: ${e.message ?: "нет ответа"}")
         } finally {

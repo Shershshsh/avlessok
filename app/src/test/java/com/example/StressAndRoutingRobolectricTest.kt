@@ -320,21 +320,48 @@ class StressAndRoutingRobolectricTest {
     }
 
     @Test
-    fun settingsScreen_selectsMtuPresetsAndPersists() {
+    @Config(sdk = [34], qualifiers = "w411dp-h891dp")
+    fun settingsScreen_omitsManualMtuAndSupportsDiagnosticsAndReset() {
+        viewModel.toggleDnsLeak(false)
+        viewModel.toggleBlockIpv6(false)
+        viewModel.toggleAutoConnectOnBoot(true)
+        awaitCondition {
+            !viewModel.dnsLeakEnabled.value && !viewModel.blockIpv6Enabled.value && viewModel.autoConnectOnBootEnabled.value
+        }
+
+        var shared = false
+        var copied = false
         composeTestRule.setContent {
             MyApplicationTheme {
-                SettingsScreen(viewModel = viewModel)
+                SettingsScreen(
+                    viewModel = viewModel,
+                    onShareDiagnostics = { shared = true },
+                    onCopyDiagnostics = { copied = true }
+                )
             }
         }
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("mtu_option_1380").performScrollTo().performClick()
-        awaitCondition { viewModel.mtuSetting.value == 1380 }
-        assertEquals(1380, viewModel.mtuSetting.value)
+        // Manual MTU chips and duplicate mode switcher are removed for simplicity
+        composeTestRule.onNodeWithTag("mtu_option_1380").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("mtu_option_auto").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("settings_mode_rule").assertDoesNotExist()
 
-        composeTestRule.onNodeWithTag("mtu_option_auto").performScrollTo().performClick()
-        awaitCondition { viewModel.mtuSetting.value == MtuDetector.AUTO_MTU }
-        assertEquals(MtuDetector.AUTO_MTU, viewModel.mtuSetting.value)
+        // Diagnostics share & copy actions work
+        composeTestRule.onNodeWithTag("share_diagnostics_button").performScrollTo().performClick()
+        assertTrue(shared)
+        composeTestRule.onNodeWithTag("copy_diagnostics_button").performScrollTo().performClick()
+        assertTrue(copied)
+
+        // Reset settings dialog restores defaults cleanly
+        composeTestRule.onNodeWithTag("reset_settings_button").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("confirm_reset_settings_button").performClick()
+        awaitCondition {
+            viewModel.dnsLeakEnabled.value && viewModel.blockIpv6Enabled.value && !viewModel.autoConnectOnBootEnabled.value
+        }
+        assertTrue(viewModel.dnsLeakEnabled.value)
+        assertTrue(viewModel.blockIpv6Enabled.value)
+        assertFalse(viewModel.autoConnectOnBootEnabled.value)
     }
 
     @Test
@@ -869,5 +896,149 @@ class StressAndRoutingRobolectricTest {
         composeTestRule.onNodeWithTag("warning_diagnostics_button").performClick()
         assertTrue(reconnected)
         assertTrue(openedDiagnostics)
+    }
+
+    @Test
+    fun alwaysOnAndNetworkAdaptation_edgeCases() {
+        // Always-on VPN start actions
+        assertTrue(com.example.vpn.VlessVpnService.isAlwaysOnStartAction(null))
+        assertTrue(com.example.vpn.VlessVpnService.isAlwaysOnStartAction(android.net.VpnService.SERVICE_INTERFACE))
+        assertFalse(com.example.vpn.VlessVpnService.isAlwaysOnStartAction(com.example.vpn.VlessVpnService.ACTION_START))
+        assertFalse(com.example.vpn.VlessVpnService.isAlwaysOnStartAction(com.example.vpn.VlessVpnService.ACTION_STOP))
+
+        // Auto-reconfigure on MTU change (e.g. Wi-Fi 1420 -> LTE 1320)
+        assertTrue(
+            com.example.vpn.VlessVpnService.shouldReconfigureOnNetworkChange(
+                previousMtu = 1420,
+                newMtu = 1320,
+                previousLocalDns = "192.168.1.1",
+                newLocalDns = "192.168.1.1"
+            )
+        )
+        // Auto-reconfigure on local DNS change (e.g. home router -> cellular ISP DNS)
+        assertTrue(
+            com.example.vpn.VlessVpnService.shouldReconfigureOnNetworkChange(
+                previousMtu = 1420,
+                newMtu = 1420,
+                previousLocalDns = "192.168.1.1",
+                newLocalDns = "10.0.0.1"
+            )
+        )
+        // No unnecessary restart when new local DNS is blank and MTU is unchanged
+        assertFalse(
+            com.example.vpn.VlessVpnService.shouldReconfigureOnNetworkChange(
+                previousMtu = 1420,
+                newMtu = 1420,
+                previousLocalDns = "192.168.1.1",
+                newLocalDns = ""
+            )
+        )
+        // No restart when nothing changed
+        assertFalse(
+            com.example.vpn.VlessVpnService.shouldReconfigureOnNetworkChange(
+                previousMtu = 1420,
+                newMtu = 1420,
+                previousLocalDns = "192.168.1.1",
+                newLocalDns = "192.168.1.1"
+            )
+        )
+    }
+
+    @Test
+    fun smartUriExtractionAndMportValidation_edgeCases() {
+        val messyTelegramMessage = """
+            Привет! Вот твои новые ключи для VPN:
+            Основной сервер: vless://12345678-1234-1234-1234-123456789abc@203.0.113.10:443?type=tcp&security=reality&pbk=publicKey123456&sni=dl.google.com#MainServer,
+            А вот запасной Hysteria 2:
+            hy2://superSecret99@203.0.113.11:443?sni=cdn.example.com&mport=20000-50000#Backup HY2
+            Если не заработает — пиши!
+        """.trimIndent()
+
+        val parsed = VlessUrlParser.parseMultiple(messyTelegramMessage)
+        assertEquals(0, parsed.errorCount)
+        assertEquals(2, parsed.profiles.size)
+        assertEquals("MainServer", parsed.profiles[0].name)
+        assertEquals("Backup HY2", parsed.profiles[1].name)
+        assertTrue(parsed.profiles[1].isHysteria2)
+        assertEquals("20000-50000", parsed.profiles[1].mport)
+
+        // mport validation
+        assertTrue(VlessUrlParser.isValidMport(""))
+        assertTrue(VlessUrlParser.isValidMport("20000-50000"))
+        assertTrue(VlessUrlParser.isValidMport("20000:30000,40000,45000-46000"))
+        assertFalse(VlessUrlParser.isValidMport("50000-20000"))
+        assertFalse(VlessUrlParser.isValidMport("0-100"))
+        assertFalse(VlessUrlParser.isValidMport("70000"))
+        assertFalse(VlessUrlParser.isValidMport("abc-def"))
+        assertFalse(VlessUrlParser.isValidMport("20000-"))
+
+        // EditProfileDialog enforces mport validation inline
+        val hy2Profile = parsed.profiles[1]
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                EditProfileDialog(
+                    profile = hy2Profile,
+                    onSave = {},
+                    onDismiss = {}
+                )
+            }
+        }
+        composeTestRule.onNodeWithTag("save_profile_edit_button").assertIsEnabled()
+        composeTestRule.onNodeWithTag("edit_profile_mport").performScrollTo().performTextReplacement("50000-10000")
+        composeTestRule.onNodeWithTag("save_profile_edit_button").assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("edit_profile_mport").performScrollTo().performTextReplacement("20000-35000")
+        composeTestRule.onNodeWithTag("save_profile_edit_button").assertIsEnabled()
+    }
+
+    @Test
+    fun secretRedactionAndDiagnosticReport_hidesAllSensitiveCredentials() {
+        com.example.log.VpnLogger.init(app)
+        val raw = """
+            vless://a5b4c3d2-1111-2222-3333-44445555ab89@vpn.example.com:443?pbk=tjB9secretPublicKeyValue5qE0&sid=deadbeef12&pqv=pqSecretKey999
+            hy2://mySecretHy2Pass@hy2.example.com:443?obfs=salamander&obfs-password=salamanderPass77&token=bearerTok123
+            {"password":"hy2JsonPassword","public_key":"tjB9secretPublicKeyValue5qE0","short_id":"deadbeef12","mldsa65Verify":"pqSecretKey999","obfsPassword":"salamanderPass77"}
+        """.trimIndent()
+
+        val redacted = com.example.log.VpnLogger.redactSecrets(raw)
+        assertFalse("UUID must be masked", redacted.contains("a5b4c3d2-1111-2222-3333-44445555ab89"))
+        assertFalse("HY2 URI password must be masked", redacted.contains("mySecretHy2Pass"))
+        assertFalse("JSON password must be masked", redacted.contains("hy2JsonPassword"))
+        assertFalse("pbk must be masked", redacted.contains("tjB9secretPublicKeyValue5qE0"))
+        assertFalse("short_id must be masked", redacted.contains("deadbeef12"))
+        assertFalse("pqv must be masked", redacted.contains("pqSecretKey999"))
+        assertFalse("obfs-password must be masked", redacted.contains("salamanderPass77"))
+        assertFalse("query token must be masked", redacted.contains("bearerTok123"))
+
+        // FileProvider share intent is valid and grants read permission
+        val shareIntent = viewModel.createShareDiagnosticsIntent(app)
+        assertNotNull(shareIntent)
+        assertEquals(android.content.Intent.ACTION_SEND, shareIntent!!.action)
+        assertTrue((shareIntent.flags and android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
+        val streamUri = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            shareIntent.getParcelableExtra(android.content.Intent.EXTRA_STREAM, android.net.Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            shareIntent.getParcelableExtra(android.content.Intent.EXTRA_STREAM)
+        }
+        assertNotNull(streamUri)
+        assertEquals("content", streamUri!!.scheme)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w411dp-h891dp")
+    fun dashboardHeroEmptyState_displaysAddKeyCtaAndNavigates() {
+        var navigatedToProfiles = false
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                com.example.ui.screens.DashboardScreen(
+                    viewModel = viewModel,
+                    onNavigateToProfiles = { navigatedToProfiles = true }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("hero_status_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("empty_add_key_cta").assertIsDisplayed().performClick()
+        assertTrue(navigatedToProfiles)
     }
 }
