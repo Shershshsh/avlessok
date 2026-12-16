@@ -254,31 +254,90 @@ class CoreLogicUnitTest {
     }
 
     @Test
-    fun rulePresetEngine_avoidsPhantomUninstalledAppsForDomainPresets() {
-        val discordRulesNoApps = com.example.data.RulePresetEngine.resolveRules(
-            com.example.data.RulePreset.DISCORD,
-            installedPackageNames = emptySet()
+    fun rulePresetEngine_routesServicePresetsByDomainAndKeepsBrowsersPerApp() {
+        val installed = setOf(
+            "com.discord",
+            "com.google.android.apps.bard",
+            "com.openai.chatgpt"
         )
-        assertTrue(discordRulesNoApps.none { it.type == RoutingRule.TYPE_PROCESS })
-        assertTrue(discordRulesNoApps.any { it.type == RoutingRule.TYPE_DOMAIN && it.value == "discord.com" })
+        // Domain service presets must NOT emit TYPE_PROCESS rules so Android VpnService
+        // stays in domain-routing mode and does not lock browsers/companions out of TUN.
+        val discordRules = com.example.data.RulePresetEngine.resolveRules(
+            com.example.data.RulePreset.DISCORD,
+            installedPackageNames = installed
+        )
+        assertTrue(discordRules.none { it.type == RoutingRule.TYPE_PROCESS })
+        assertTrue(discordRules.any { it.type == RoutingRule.TYPE_DOMAIN && it.value == "discord.com" })
 
-        val domainOnlyStored = discordRulesNoApps.map {
+        val geminiRules = com.example.data.RulePresetEngine.resolveRules(
+            com.example.data.RulePreset.GEMINI_GOOGLE,
+            installedPackageNames = installed
+        )
+        assertTrue(geminiRules.none { it.type == RoutingRule.TYPE_PROCESS })
+        assertTrue(geminiRules.any { it.type == RoutingRule.TYPE_DOMAIN && it.value == "gemini.google.com" })
+        assertTrue(geminiRules.any { it.type == RoutingRule.TYPE_DOMAIN && it.value == "robinfrontend-pa.googleapis.com" })
+        assertTrue(geminiRules.any { it.type == RoutingRule.TYPE_DOMAIN && it.value == "generativelanguage.googleapis.com" })
+        assertTrue(geminiRules.any { it.type == RoutingRule.TYPE_DOMAIN && it.value == "alkalimakersuite-pa.clients6.google.com" })
+        assertTrue(geminiRules.any { it.type == RoutingRule.TYPE_DOMAIN && it.value == "aistudio.google.com" })
+        assertTrue(geminiRules.any { it.type == RoutingRule.TYPE_DOMAIN && it.value == "play.googleapis.com" })
+
+        val aiRules = com.example.data.RulePresetEngine.resolveRules(
+            com.example.data.RulePreset.AI_SERVICES,
+            installedPackageNames = installed
+        )
+        assertTrue(aiRules.none { it.type == RoutingRule.TYPE_PROCESS })
+        assertTrue(aiRules.any { it.type == RoutingRule.TYPE_DOMAIN && it.value == "chatgpt.com" })
+        assertTrue(aiRules.none { it.value == "gemini.google.com" })
+
+        val storedGemini = geminiRules.map {
             RoutingRule(type = it.type, value = it.value, action = it.action)
         }
-        assertTrue(com.example.data.RulePresetEngine.isActive(com.example.data.RulePreset.DISCORD, domainOnlyStored))
+        assertTrue(com.example.data.RulePresetEngine.isActive(com.example.data.RulePreset.GEMINI_GOOGLE, storedGemini))
+        assertFalse(com.example.data.RulePresetEngine.isActive(com.example.data.RulePreset.AI_SERVICES, storedGemini))
 
-        val discordRulesInstalled = com.example.data.RulePresetEngine.resolveRules(
-            com.example.data.RulePreset.DISCORD,
-            installedPackageNames = setOf("com.discord")
-        )
-        assertTrue(discordRulesInstalled.any { it.type == RoutingRule.TYPE_PROCESS && it.value == "com.discord" })
-
-        // App-only preset (BROWSERS) still falls back to Chrome when nothing detected
+        // App-only preset (BROWSERS) still resolves TYPE_PROCESS and falls back to Chrome when nothing detected
         val browsersNoApps = com.example.data.RulePresetEngine.resolveRules(
             com.example.data.RulePreset.BROWSERS,
             installedPackageNames = emptySet()
         )
         assertEquals(listOf("com.android.chrome"), browsersNoApps.map { it.value })
+    }
+
+    @Test
+    fun appDependencyResolver_expandsGeminiAndGoogleCompanionsWhenInstalled() {
+        val installed = setOf(
+            "com.google.android.apps.bard",
+            "com.google.android.googlequicksearchbox",
+            "com.google.android.gms",
+            "com.google.android.webview"
+            // Note: com.google.android.gsf intentionally omitted to verify installed check
+        )
+        val expanded = com.example.data.AppDependencyResolver.expandAllowedPackages(
+            selectedPackages = listOf("com.google.android.apps.bard", "org.telegram.messenger", "com.google.android.apps.bard"),
+            isInstalled = { it in installed || it == "org.telegram.messenger" }
+        )
+        assertEquals(listOf("com.google.android.apps.bard", "org.telegram.messenger"), expanded.primaryPackages)
+        assertEquals(
+            listOf(
+                "com.google.android.googlequicksearchbox",
+                "com.google.android.gms",
+                "com.google.android.webview"
+            ),
+            expanded.companionPackages
+        )
+        assertFalse(expanded.allPackages.contains("com.google.android.gsf"))
+
+        // When a companion is already explicitly selected, do not duplicate it in companionPackages
+        val alreadySelected = com.example.data.AppDependencyResolver.expandAllowedPackages(
+            selectedPackages = listOf("com.google.android.apps.bard", "com.google.android.googlequicksearchbox"),
+            isInstalled = { it in installed }
+        )
+        assertFalse(alreadySelected.companionPackages.contains("com.google.android.googlequicksearchbox"))
+        assertTrue(alreadySelected.companionPackages.contains("com.google.android.gms"))
+
+        assertNotNull(com.example.data.AppDependencyResolver.companionSummaryLabel("com.google.android.apps.bard"))
+        assertNotNull(com.example.data.AppDependencyResolver.companionSummaryLabel("com.google.android.googlequicksearchbox"))
+        assertNull(com.example.data.AppDependencyResolver.companionSummaryLabel("org.telegram.messenger"))
     }
 
     @Test

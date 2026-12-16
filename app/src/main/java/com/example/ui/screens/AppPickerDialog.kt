@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.graphics.drawable.toBitmap
+import com.example.data.AppDependencyResolver
 import com.example.data.InstalledApp
 import com.example.data.RoutingRule
 
@@ -37,13 +38,12 @@ fun AppPickerDialog(
     onRefresh: () -> Unit,
     onSetAppRule: (packageName: String, action: String) -> Unit,
     onRemoveAppRule: (packageName: String) -> Unit,
-    onBatchSetRules: (packageNames: List<String>, action: String) -> Unit,
+    onClearAllApps: () -> Unit = {},
     onSelectForInput: ((packageName: String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("USER") }
-    val selectedPackages = remember { mutableStateListOf<String>() }
 
     val filteredApps = remember(apps, searchQuery, selectedFilter) {
         apps.filter { app ->
@@ -93,13 +93,13 @@ fun AppPickerDialog(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Выбор приложений",
+                                text = "Приложения через VPN",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp
                             )
                         }
                         Text(
-                            text = "Отметьте приложения, которые должны работать через VPN (остальные идут напрямую)",
+                            text = "Включите переключатель только для тех приложений, которым нужен VPN (остальные идут напрямую)",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -151,15 +151,16 @@ fun AppPickerDialog(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 // Scrollable Filter Chips
+                val userCount = apps.count { !it.isSystemApp }
+                val proxyCount = apps.count { it.currentAction == RoutingRule.ACTION_PROXY }
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val userCount = apps.count { !it.isSystemApp }
-                    val proxyCount = apps.count { it.currentAction == RoutingRule.ACTION_PROXY }
-
                     FilterChip(
                         selected = selectedFilter == "USER",
                         onClick = { selectedFilter = "USER" },
@@ -175,59 +176,6 @@ fun AppPickerDialog(
                         onClick = { selectedFilter = "PROXY" },
                         label = { Text("В VPN ($proxyCount)", fontSize = 12.sp) }
                     )
-                }
-
-                // Batch Selection Toolbar
-                if (selectedPackages.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Выбрано: ${selectedPackages.size}",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Button(
-                                    onClick = {
-                                        onBatchSetRules(selectedPackages.toList(), RoutingRule.ACTION_PROXY)
-                                        selectedPackages.clear()
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    shape = RoundedCornerShape(6.dp)
-                                ) {
-                                    Text("В VPN", fontSize = 11.sp)
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        onBatchSetRules(selectedPackages.toList(), RoutingRule.ACTION_DIRECT)
-                                        selectedPackages.clear()
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    shape = RoundedCornerShape(6.dp)
-                                ) {
-                                    Text("Обход", fontSize = 11.sp)
-                                }
-                                TextButton(
-                                    onClick = { selectedPackages.clear() },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
-                                ) {
-                                    Text("Сброс", fontSize = 11.sp)
-                                }
-                            }
-                        }
-                    }
                 }
 
                 Spacer(modifier = Modifier.height(8.dp))
@@ -269,16 +217,17 @@ fun AppPickerDialog(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             items(filteredApps, key = { it.packageName }) { app ->
-                                val isSelected = selectedPackages.contains(app.packageName)
+                                val isInVpn = app.currentAction == RoutingRule.ACTION_PROXY
                                 AppRowItem(
                                     app = app,
-                                    isChecked = isSelected,
-                                    onCheckChanged = { checked ->
-                                        if (checked) selectedPackages.add(app.packageName)
-                                        else selectedPackages.remove(app.packageName)
+                                    isInVpn = isInVpn,
+                                    onToggleVpn = { enabled ->
+                                        if (enabled) {
+                                            onSetAppRule(app.packageName, RoutingRule.ACTION_PROXY)
+                                        } else {
+                                            onRemoveAppRule(app.packageName)
+                                        }
                                     },
-                                    onSetProxy = { onSetAppRule(app.packageName, RoutingRule.ACTION_PROXY) },
-                                    onRemoveRule = { onRemoveAppRule(app.packageName) },
                                     onSelectForInput = onSelectForInput?.let { callback ->
                                         { callback(app.packageName); onDismiss() }
                                     }
@@ -291,8 +240,23 @@ fun AppPickerDialog(
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                    horizontalArrangement = if (proxyCount > 0 && onSelectForInput == null) {
+                        Arrangement.SpaceBetween
+                    } else {
+                        Arrangement.End
+                    },
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (proxyCount > 0 && onSelectForInput == null) {
+                        TextButton(
+                            onClick = onClearAllApps,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("clear_apps_dialog_button")
+                        ) {
+                            Text("Снять все ($proxyCount)", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
                     FilledTonalButton(
                         onClick = onDismiss,
                         shape = RoundedCornerShape(8.dp),
@@ -311,12 +275,14 @@ fun AppPickerDialog(
 @Composable
 fun AppRowItem(
     app: InstalledApp,
-    isChecked: Boolean,
-    onCheckChanged: (Boolean) -> Unit,
-    onSetProxy: () -> Unit,
-    onRemoveRule: () -> Unit,
+    isInVpn: Boolean,
+    onToggleVpn: (Boolean) -> Unit,
     onSelectForInput: (() -> Unit)? = null
 ) {
+    val companionHint = remember(app.packageName) {
+        AppDependencyResolver.companionSummaryLabel(app.packageName)
+    }
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -324,72 +290,43 @@ fun AppRowItem(
                 if (onSelectForInput != null) {
                     onSelectForInput()
                 } else {
-                    onCheckChanged(!isChecked)
+                    onToggleVpn(!isInVpn)
                 }
-            },
+            }
+            .testTag("app_row_${app.packageName}"),
         shape = RoundedCornerShape(10.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (isChecked) {
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
+            containerColor = if (isInVpn) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
             } else {
                 MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
             }
         ),
-        border = if (app.currentAction != null) {
-            val color = when (app.currentAction) {
-                RoutingRule.ACTION_PROXY -> MaterialTheme.colorScheme.primary
-                RoutingRule.ACTION_DIRECT -> MaterialTheme.colorScheme.secondary
-                else -> MaterialTheme.colorScheme.error
-            }
-            BorderStroke(1.dp, color.copy(alpha = 0.45f))
+        border = if (isInVpn) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
         } else null
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Checkbox(
-                checked = isChecked,
-                onCheckedChange = onCheckChanged,
-                modifier = Modifier.minimumInteractiveComponentSize()
-            )
-
             AppIconView(
                 drawable = app.icon,
                 modifier = Modifier.size(36.dp)
             )
 
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(12.dp))
 
             Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = app.name,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (app.currentAction != null) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        val isProxy = app.currentAction == RoutingRule.ACTION_PROXY
-                        val badgeColor = if (isProxy) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary
-                        val badgeTextColor = if (isProxy) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSecondary
-                        Text(
-                            text = if (isProxy) "VPN" else "ОБХОД",
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = badgeTextColor,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(badgeColor)
-                                .padding(horizontal = 5.dp, vertical = 2.dp)
-                        )
-                    }
-                }
+                Text(
+                    text = app.name,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 Text(
                     text = app.packageName,
                     fontSize = 11.sp,
@@ -397,50 +334,31 @@ fun AppRowItem(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (companionHint != null) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = companionHint,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
 
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(8.dp))
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val isProxy = app.currentAction == RoutingRule.ACTION_PROXY
-                if (isProxy) {
-                    Button(
-                        onClick = onRemoveRule,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.heightIn(min = 40.dp)
-                    ) {
-                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("В VPN", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    }
-                } else {
-                    OutlinedButton(
-                        onClick = onSetProxy,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.heightIn(min = 40.dp)
-                    ) {
-                        Text("В VPN", fontSize = 11.sp)
-                    }
-                }
-
-                if (app.currentAction != null && app.currentAction != RoutingRule.ACTION_PROXY) {
-                    IconButton(
-                        onClick = onRemoveRule,
-                        modifier = Modifier.minimumInteractiveComponentSize()
-                    ) {
-                        Icon(
-                            Icons.Default.Close,
-                            contentDescription = "Удалить правило",
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
+            if (onSelectForInput == null) {
+                Switch(
+                    checked = isInVpn,
+                    onCheckedChange = onToggleVpn,
+                    modifier = Modifier.testTag("app_switch_${app.packageName}")
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = "Выбрать приложение",
+                    tint = MaterialTheme.colorScheme.primary
+                )
             }
         }
     }

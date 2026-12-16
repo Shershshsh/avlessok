@@ -339,7 +339,7 @@ class StressAndRoutingRobolectricTest {
 
     @Test
     @Config(sdk = [34], qualifiers = "w411dp-h891dp")
-    fun rulesScreen_showsGlobalModeWarningSwitchesToRuleAndCyclesRuleAction() {
+    fun rulesScreen_showsGlobalModeWarningAddsVpnAndOptionalBlockRules() {
         viewModel.setRoutingMode("GLOBAL")
         awaitCondition { viewModel.routingMode.value == "GLOBAL" }
 
@@ -366,16 +366,93 @@ class StressAndRoutingRobolectricTest {
         composeTestRule.onNodeWithTag("switch_to_rule_mode_button").performClick()
         awaitCondition { viewModel.routingMode.value == "RULE" }
 
-        // One-tap action cycling: PROXY -> DIRECT -> BLOCK -> PROXY
-        val ruleId = viewModel.routingRules.value.first().id
-        composeTestRule.onNodeWithTag("cycle_rule_action_$ruleId").performClick()
-        awaitCondition { viewModel.routingRules.value.first().action == RoutingRule.ACTION_DIRECT }
+        // Default add routes domain through VPN without extra action selector
+        composeTestRule.onNodeWithTag("rule_value_input").performTextInput("claude.ai")
+        composeTestRule.onNodeWithTag("add_rule_button").assertIsEnabled().performClick()
+        awaitCondition {
+            viewModel.routingRules.value.any { it.value == "claude.ai" && it.action == RoutingRule.ACTION_PROXY }
+        }
 
-        composeTestRule.onNodeWithTag("cycle_rule_action_$ruleId").performClick()
-        awaitCondition { viewModel.routingRules.value.first().action == RoutingRule.ACTION_BLOCK }
+        // Optional Block chip switches add action to ACTION_BLOCK
+        composeTestRule.onNodeWithTag("rule_block_toggle").performClick()
+        composeTestRule.onNodeWithTag("rule_value_input").performTextInput("ads.example.com")
+        composeTestRule.onNodeWithTag("add_rule_button").assertIsEnabled().performClick()
+        awaitCondition {
+            viewModel.routingRules.value.any { it.value == "ads.example.com" && it.action == RoutingRule.ACTION_BLOCK }
+        }
+    }
 
-        composeTestRule.onNodeWithTag("cycle_rule_action_$ruleId").performClick()
-        awaitCondition { viewModel.routingRules.value.first().action == RoutingRule.ACTION_PROXY }
+    @Test
+    fun geminiPreset_generatesValidDoHAndProxyRulesInBothCores() {
+        val geminiRules = com.example.data.RulePresetEngine.resolveRules(
+            com.example.data.RulePreset.GEMINI_GOOGLE,
+            setOf("com.google.android.apps.bard")
+        ).mapIndexed { idx, spec ->
+            RoutingRule(id = (idx + 1).toLong(), type = spec.type, value = spec.value, action = spec.action)
+        }
+        assertTrue(geminiRules.none { it.type == RoutingRule.TYPE_PROCESS })
+
+        val xhttpProfile = VlessProfile.createSecure(
+            name = "Gemini-XHTTP",
+            server = "vpn.example.com",
+            port = 443,
+            uuidStr = "12345678-1234-1234-1234-123456789abc",
+            type = "xhttp",
+            security = "reality",
+            sni = "dl.google.com",
+            pbkStr = "dGVzdC1wdWJsaWMta2V5LTMyLWJ5dGVzLTAxMjM0NTY",
+            sid = "1a2b3c4d",
+            path = "/ai"
+        )
+        val xrayJson = JSONObject(
+            XrayConfigGenerator.generate(
+                profile = xhttpProfile,
+                routingMode = "RULE",
+                rules = geminiRules,
+                dnsLeakProtection = true,
+                blockIpv6 = true,
+                serverIp = "203.0.113.20",
+                hasGeoAssets = false,
+                effectivePerAppProxy = false,
+                localDnsIp = "192.168.1.1"
+            )
+        )
+        val xrayDns = xrayJson.getJSONObject("dns").toString()
+        val xrayRouting = xrayJson.getJSONObject("routing").getJSONArray("rules")
+        assertTrue(xrayDns.contains("domain:robinfrontend-pa.googleapis.com"))
+        assertTrue(xrayDns.contains("domain:gemini.google.com"))
+        assertTrue(xrayRouting.toString().contains("domain:robinfrontend-pa.googleapis.com"))
+        assertEquals("direct", xrayRouting.getJSONObject(xrayRouting.length() - 1).getString("outboundTag"))
+
+        val tcpProfile = VlessProfile.createSecure(
+            name = "Gemini-TCP",
+            server = "vpn.example.com",
+            port = 443,
+            uuidStr = "12345678-1234-1234-1234-123456789abc",
+            type = "tcp",
+            security = "reality",
+            sni = "dl.google.com",
+            pbkStr = "dGVzdC1wdWJsaWMta2V5LTMyLWJ5dGVzLTAxMjM0NTY",
+            sid = "1a2b3c4d"
+        )
+        val sbJson = JSONObject(
+            SingBoxConfigGenerator.generate(
+                profile = tcpProfile,
+                routingMode = "RULE",
+                rules = geminiRules,
+                dnsLeakProtection = true,
+                blockIpv6 = true,
+                serverIp = "203.0.113.20",
+                effectivePerAppProxy = false,
+                localDnsIp = "192.168.1.1"
+            )
+        )
+        val sbDns = sbJson.getJSONObject("dns").toString()
+        val sbRoute = sbJson.getJSONObject("route")
+        assertTrue(sbDns.contains("robinfrontend-pa.googleapis.com"))
+        assertTrue(sbDns.contains("remote-dns"))
+        assertTrue(sbRoute.getJSONArray("rules").toString().contains("robinfrontend-pa.googleapis.com"))
+        assertEquals("direct", sbRoute.getString("final"))
     }
 
     @Test

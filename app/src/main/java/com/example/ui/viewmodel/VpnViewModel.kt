@@ -801,11 +801,10 @@ class VpnViewModel(
 
     fun cycleRuleAction(rule: RoutingRule) {
         val nextAction = if (rule.type == RoutingRule.TYPE_PROCESS) {
-            if (rule.action == RoutingRule.ACTION_PROXY) RoutingRule.ACTION_DIRECT else RoutingRule.ACTION_PROXY
+            RoutingRule.ACTION_PROXY
         } else {
             when (rule.action) {
-                RoutingRule.ACTION_PROXY -> RoutingRule.ACTION_DIRECT
-                RoutingRule.ACTION_DIRECT -> RoutingRule.ACTION_BLOCK
+                RoutingRule.ACTION_PROXY -> RoutingRule.ACTION_BLOCK
                 else -> RoutingRule.ACTION_PROXY
             }
         }
@@ -819,6 +818,21 @@ class VpnViewModel(
             VpnLogger.log("Правило удалено: ${rule.type} = ${rule.value}")
             if (routingMode.value == "RULE") {
                 restartVpnIfActive(immediate = false, reason = "удаление правила")
+            }
+        }
+    }
+
+    fun clearAppRules() {
+        viewModelScope.launch {
+            val appRules = routingRules.value.filter { it.type == RoutingRule.TYPE_PROCESS }
+            if (appRules.isEmpty()) return@launch
+            for (rule in appRules) {
+                routingRepository.deleteRule(rule)
+            }
+            _uiEvent.emit(UiEvent.ShowSnackbar("Выбор приложений сброшен — работают правила по доменам."))
+            VpnLogger.log("Сброшены правила приложений (${appRules.size} шт.)")
+            if (routingMode.value == "RULE") {
+                restartVpnIfActive(immediate = false, reason = "сброс списка приложений")
             }
         }
     }

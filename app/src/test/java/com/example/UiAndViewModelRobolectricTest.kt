@@ -353,7 +353,7 @@ class UiAndViewModelRobolectricTest {
 
     @Test
     @Config(sdk = [34], qualifiers = "w411dp-h891dp")
-    fun rulesScreen_displaysDirectActionChipWhitelistNoticeAndClearAll() {
+    fun rulesScreen_displaysOptInVpnFlowOptionalBlockAndClearApps() {
         runBlocking {
             ruleRepo.insertRuleWithNormalization(RoutingRule.TYPE_PROCESS, "org.telegram.messenger", RoutingRule.ACTION_PROXY)
             ruleRepo.insertRuleWithNormalization(RoutingRule.TYPE_DOMAIN, "youtube.com", RoutingRule.ACTION_PROXY)
@@ -370,11 +370,18 @@ class UiAndViewModelRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("rule_action_proxy").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("rule_action_direct").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("rule_action_block").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("rule_block_toggle").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("per_app_whitelist_notice").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("clear_app_rules_button").assertIsDisplayed()
         composeTestRule.onNodeWithTag("clear_all_rules_button").assertIsDisplayed()
-        composeTestRule.onNodeWithText("ОБХОД").assertIsDisplayed()
+        composeTestRule.onNodeWithText("ОБХОД").assertDoesNotExist()
+
+        // Resetting app rules removes only TYPE_PROCESS and keeps domain rules intact
+        composeTestRule.onNodeWithTag("clear_app_rules_button").performClick()
+        awaitCondition {
+            val current = viewModel.routingRules.value
+            current.size == 1 && current.first().type == RoutingRule.TYPE_DOMAIN
+        }
     }
 
     @Test

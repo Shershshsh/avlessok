@@ -15,6 +15,16 @@
   - Исправлена маршрутизация DNS и пинга: верхнеуровневый `dns.tag = "dns-remote"` с портовыми правилами (`443 -> proxy`, `53 -> direct`), `sniffing.routeOnly = true` в `XrayConfigGenerator`, привязка `hosts-dns` к `proxy.domain_resolver` и `action: "reject"` для IPv6 в `SingBoxConfigGenerator`, приоритет `probe-in` (индекс 0) и подсети DC Telegram (`149.154.160.0/20`, `91.108.4.0/22` и др.) в пресете Telegram.
   - Добавлен детектор здоровья туннеля (`TunnelHealthMonitor`) с Material 3 карточкой предупреждения на экране «Обзор» при ошибках REALITY/TLS/авторизации или отсутствии ответа от сервера (кнопки «Переподключить» и «Диагностика», автоскрытие при успешном пинге/Exit IP).
 
+### Маршрутизация, Gemini и упрощённый экран «Правила»
+- **Выделенный пресет `Gemini / Google AI` и исправление AI-пресетов (`RulePresets`)**:
+  - `Gemini / Google AI` вынесен в отдельный пресет с полным набором доменов веб-поверхностей (`gemini.google.com`, `aistudio.google.com`, `ai.google.dev`, `notebooklm.google.com`), API/авторизации и мобильного бэкенда (`robinfrontend-pa.googleapis.com`, `generativelanguage.googleapis.com`, `alkalimakersuite-pa.clients6.google.com`, `assistant-s3-pa.googleapis.com`, `play.googleapis.com`, `accounts.google.com`).
+  - Сервисные пресеты (`Gemini`, `ChatGPT / AI`, `Telegram`, `YouTube`, `Discord`, `Instagram`, `TikTok и X`) переведены на чисто доменную/CIDR-маршрутизацию (`candidatePackages = emptyList()`), чтобы включение пресета больше не переводило Android в белый список `addAllowedApplication` и не отрезало браузеры от TUN.
+- **Автоподключение зависимостей Gemini в Per-App VPN (`AppDependencyResolver`, `VlessVpnService`, `AndroidManifest.xml`)**:
+  - При выборе приложения Gemini (`com.google.android.apps.bard`) `VlessVpnService` автоматически включает в `addAllowedApplication()` установленные пакеты-компаньоны (`com.google.android.googlequicksearchbox`, `com.google.android.gms`, `com.google.android.gsf`, `com.google.android.webview`), объявленные точечными `<package>` в `<queries>` (без `QUERY_ALL_PACKAGES`).
+- **Упрощение UI под модель opt-in VPN (`RulesScreen`, `AppPickerDialog`, `VpnViewModel`)**:
+  - Убран лишний выбор `VPN | ОБХОД | БЛОК`: в режиме `RULE` всё по умолчанию идёт напрямую, а правила добавляются сразу в VPN; опция блокировки (`Блокировать вместо VPN`) оставлена только для `ДОМЕН`/`GEOSITE` и пресета «Блок рекламы».
+  - В `AppPickerDialog` заменены две кнопки на единый переключатель «В VPN» в 1 тап, добавлена подсказка `+ Google и Play Сервисы` и кнопка сброса выбранных приложений (`clearAppRules()`).
+
 ### Управляемые подписки и Deep-links
 - **Хранение и обновление подписок (Room `v7`, `MIGRATION_5_6` → `MIGRATION_6_7`)**:
   - Новая сущность `Subscription` (`subscriptions`), `SubscriptionDao` и `SubscriptionRepository`.

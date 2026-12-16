@@ -43,11 +43,12 @@
    - Несовпавший трафик по умолчанию идёт в `direct` (`route.final = "direct"`).
    - В `sing-box` массивы `rule_set` подключаются только при наличии реальных `GEOSITE`/`GEOIP`-правил, а скачивание `.srs`-баз идёт через `download_detour: "proxy"`, чтобы блокировки провайдера не срывали загрузку с GitHub.
    - В `Xray-core` правила `geosite:`/`geoip:` добавляются только при наличии `geoip.dat` и `geosite.dat` (`hasGeoAssets = true`), которые обновляются автоматически при смене версии APK (`.asset_stamp`).
-2. **Правила приложений (`PROCESS` / Per-App VPN)**:
-   - Android OS применяет эти правила до попадания пакетов в `tun2socks` (внутри `VlessVpnService.establishTun()`):
+2. **Пресеты сервисов и правила приложений (`PROCESS` / Per-App VPN)**:
+   - Сервисные пресеты (**Gemini / Google AI**, **ChatGPT / AI**, **Telegram**, **YouTube**, **Discord**, **Instagram**, **TikTok и X**) работают строго по доменам и IP/CIDR (`candidatePackages = emptyList()`, устаревшие пакеты вынесены в `legacyPackages` для чистого удаления при выключении). В частности, пресет **Gemini / Google AI** включает веб-домены (`gemini.google.com`, `aistudio.google.com`) и мобильные бэкенды Android-клиента (`robinfrontend-pa.googleapis.com`, `generativelanguage.googleapis.com`, `alkalimakersuite-pa.clients6.google.com`, `play.googleapis.com`, `accounts.google.com` и др.), не блокируя браузеры и другие приложения.
+   - Android OS применяет правила приложений (`TYPE_PROCESS`) до попадания пакетов в `tun2socks` (внутри `VlessVpnService.establishTun()`):
      - Учитываются только **реально установленные** приложения (`isPackageInstalled`): если в правилах остались удалённые пакеты, `VlessVpnService` автоматически откатывается в доменный режим `RULE` с обязательным исключением собственного пакета `addDisallowedApplication(packageName)`, что исключает самозамыкание TUN.
-     - Если есть хотя бы одно установленное приложение с `ACTION_PROXY`, активируется **режим белого списка**: вызывается `Builder.addAllowedApplication(pkg)`, а остальные приложения вообще не попадают в TUN. Внутри ядра `final` переключается на `proxy`, при этом доменные правила `RULE` продолжают фильтровать трафик внутри этого белого списка.
-     - Если выбраны только исключения `ACTION_DIRECT`, вызывается `Builder.addDisallowedApplication(pkg)` — исключённые приложения обходят TUN напрямую.
+     - При наличии выбранных приложений `ACTION_PROXY` список расширяется через **`AppDependencyResolver`**: например, выбор Gemini (`com.google.android.apps.bard`) автоматически добавляет установленные пакеты-компаньоны (`com.google.android.googlequicksearchbox`, `com.google.android.gms`, `com.google.android.gsf`, `com.google.android.webview`) в `Builder.addAllowedApplication(pkg)`, чтобы запросы авторизации, Play Integrity и Assistant API не уходили в обход VPN.
+     - Внутри ядра при активном белом списке приложений `final` переключается на `proxy`, при этом доменные правила `RULE` продолжают фильтровать трафик (например, блокировку рекламы).
 
 ## Защита от петель маршрутизации и утечек
 

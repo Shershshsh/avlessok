@@ -3,33 +3,78 @@ package com.example.data
 enum class RulePreset(
     val title: String,
     val candidatePackages: List<String> = emptyList(),
+    val legacyPackages: List<String> = emptyList(),
     val domains: List<String> = emptyList(),
     val geosites: List<String> = emptyList(),
     val action: String = RoutingRule.ACTION_PROXY
 ) {
-    YOUTUBE(
-        title = "YouTube",
-        candidatePackages = listOf(
-            "com.google.android.youtube",
-            "app.revanced.android.youtube",
-            "com.vanced.android.youtube",
-            "com.google.android.apps.youtube.music"
+    GEMINI_GOOGLE(
+        title = "Gemini / Google AI",
+        legacyPackages = listOf(
+            "com.google.android.apps.bard"
         ),
-        domains = listOf("youtube.com", "youtu.be", "googlevideo.com", "ytimg.com")
+        domains = listOf(
+            // Web & Developer AI surfaces
+            "gemini.google.com",
+            "bard.google.com",
+            "aistudio.google.com",
+            "makersuite.google.com",
+            "ai.google.dev",
+            "notebooklm.google.com",
+            "labs.google",
+            "jules.google.com",
+            "deepmind.com",
+            "deepmind.google",
+            // Gemini Android app & Google AI backend APIs
+            "robinfrontend-pa.googleapis.com",
+            "generativelanguage.googleapis.com",
+            "alkalimakersuite-pa.clients6.google.com",
+            "assistant-s3-pa.googleapis.com",
+            "proactivebackend-pa.googleapis.com",
+            "waa-pa.clients6.google.com",
+            "growth-pa.googleapis.com",
+            "geller-pa.googleapis.com",
+            "footprints-pa.googleapis.com",
+            "people-pa.googleapis.com",
+            "ogads-pa.clients6.google.com",
+            "signaler-pa.clients6.google.com",
+            "clients6.google.com",
+            "clients4.google.com",
+            "apis.google.com",
+            // Google account / Play eligibility / CDN used by Gemini app & web
+            "play.googleapis.com",
+            "accounts.google.com",
+            "oauth2.googleapis.com",
+            "googleusercontent.com",
+            "gstatic.com"
+        )
     ),
-    DISCORD(
-        title = "Discord",
-        candidatePackages = listOf("com.discord"),
-        domains = listOf("discord.com", "discord.gg", "discordapp.com", "discord.media")
-    ),
-    INSTAGRAM(
-        title = "Instagram",
-        candidatePackages = listOf("com.instagram.android", "com.instagram.lite"),
-        domains = listOf("instagram.com", "cdninstagram.com")
+    AI_SERVICES(
+        title = "ChatGPT / AI",
+        legacyPackages = listOf(
+            "com.openai.chatgpt",
+            "com.anthropic.claude",
+            "com.google.android.apps.bard"
+        ),
+        domains = listOf(
+            "openai.com",
+            "chatgpt.com",
+            "oaistatic.com",
+            "oaiusercontent.com",
+            "auth0.openai.com",
+            "claude.ai",
+            "claude.com",
+            "anthropic.com",
+            "perplexity.ai",
+            "pplx.ai",
+            "x.ai",
+            "grok.com",
+            "copilot.microsoft.com"
+        )
     ),
     TELEGRAM(
         title = "Telegram",
-        candidatePackages = listOf(
+        legacyPackages = listOf(
             "org.telegram.messenger",
             "org.telegram.messenger.web",
             "org.telegram.messenger.beta",
@@ -64,18 +109,29 @@ enum class RulePreset(
             "95.161.64.0/20"
         )
     ),
-    AI_SERVICES(
-        title = "ChatGPT / AI",
-        candidatePackages = listOf(
-            "com.openai.chatgpt",
-            "com.anthropic.claude",
-            "com.google.android.apps.bard"
+    YOUTUBE(
+        title = "YouTube",
+        legacyPackages = listOf(
+            "com.google.android.youtube",
+            "app.revanced.android.youtube",
+            "com.vanced.android.youtube",
+            "com.google.android.apps.youtube.music"
         ),
-        domains = listOf("openai.com", "chatgpt.com", "claude.ai", "anthropic.com", "gemini.google.com")
+        domains = listOf("youtube.com", "youtu.be", "googlevideo.com", "ytimg.com")
+    ),
+    DISCORD(
+        title = "Discord",
+        legacyPackages = listOf("com.discord"),
+        domains = listOf("discord.com", "discord.gg", "discordapp.com", "discord.media")
+    ),
+    INSTAGRAM(
+        title = "Instagram",
+        legacyPackages = listOf("com.instagram.android", "com.instagram.lite"),
+        domains = listOf("instagram.com", "cdninstagram.com")
     ),
     TIKTOK_X(
         title = "TikTok и X",
-        candidatePackages = listOf(
+        legacyPackages = listOf(
             "com.zhiliaoapp.musically",
             "com.ss.android.ugc.trill",
             "com.twitter.android"
@@ -111,9 +167,10 @@ object RulePresetEngine {
     fun resolveRules(preset: RulePreset, installedPackageNames: Set<String>): List<RuleSpec> {
         val result = mutableListOf<RuleSpec>()
 
+        // Service presets with domains/geosites route strictly by domain/IP so they never hijack
+        // Android into strict Per-App allowlist mode and exclude Chrome or companion Google apps.
         if (preset.candidatePackages.isNotEmpty()) {
             val matchedInstalled = preset.candidatePackages.filter { it in installedPackageNames }
-            // Only add uninstalled fallback package when preset has NO domain/geosite rules (e.g. BROWSERS)
             val packagesToAdd = when {
                 matchedInstalled.isNotEmpty() -> matchedInstalled
                 preset.domains.isEmpty() && preset.geosites.isEmpty() -> listOf(preset.candidatePackages.first())
@@ -168,7 +225,8 @@ object RulePresetEngine {
     fun matchesPresetRule(preset: RulePreset, rule: RoutingRule): Boolean {
         if (rule.action != preset.action) return false
         return when (rule.type) {
-            RoutingRule.TYPE_PROCESS -> preset.candidatePackages.any { it.equals(rule.value, ignoreCase = true) }
+            RoutingRule.TYPE_PROCESS -> preset.candidatePackages.any { it.equals(rule.value, ignoreCase = true) } ||
+                preset.legacyPackages.any { it.equals(rule.value, ignoreCase = true) }
             RoutingRule.TYPE_DOMAIN -> preset.domains.any { it.equals(rule.value, ignoreCase = true) }
             RoutingRule.TYPE_GEOSITE -> preset.geosites.any { it.equals(rule.value, ignoreCase = true) }
             else -> false

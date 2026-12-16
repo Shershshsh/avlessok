@@ -22,6 +22,7 @@ import com.example.R
 import com.example.config.SingBoxConfigGenerator
 import com.example.config.XrayConfigGenerator
 import com.example.data.AppDatabase
+import com.example.data.AppDependencyResolver
 import com.example.data.RoutingRule
 import com.example.data.VlessProfile
 import com.example.log.VpnLogger
@@ -386,13 +387,30 @@ class VlessVpnService : VpnService() {
                 return
             }
 
+            val allowedPackageResolution = if (isRuleMode && installedProxyApps.isNotEmpty()) {
+                AppDependencyResolver.expandAllowedPackages(
+                    selectedPackages = installedProxyApps.map { it.value },
+                    isInstalled = { pkg -> !pkg.equals(packageName, ignoreCase = true) && isPackageInstalled(pkg) }
+                )
+            } else {
+                AppDependencyResolver.ResolutionResult(emptyList(), emptyList())
+            }
+            if (allowedPackageResolution.companionPackages.isNotEmpty()) {
+                VpnLogger.log(
+                    "Per-App (автозависимости): добавлены системные сервисы: ${
+                        allowedPackageResolution.companionPackages.joinToString(", ")
+                    }"
+                )
+            }
+
             // 5. Establish the Android VPN TUN interface
             establishTun(
                 profile = profile,
                 serverIp = serverIp,
                 routingMode = routingMode,
                 rules = rules,
-                installedProxyApps = installedProxyApps,
+                allowedPackages = allowedPackageResolution.allPackages,
+                companionPackages = allowedPackageResolution.companionPackages.toSet(),
                 blockIpv6 = blockIpv6,
                 mtu = mtuResult.mtu
             )
@@ -565,7 +583,8 @@ class VlessVpnService : VpnService() {
         serverIp: String,
         routingMode: String,
         rules: List<RoutingRule>,
-        installedProxyApps: List<RoutingRule>,
+        allowedPackages: List<String>,
+        companionPackages: Set<String> = emptySet(),
         blockIpv6: Boolean,
         mtu: Int
     ) {
@@ -597,15 +616,16 @@ class VlessVpnService : VpnService() {
         } else emptyList()
 
         var allowedCount = 0
-        if (isRuleMode && installedProxyApps.isNotEmpty()) {
-            for (rule in installedProxyApps) {
-                if (rule.value.equals(packageName, ignoreCase = true)) continue
+        if (isRuleMode && allowedPackages.isNotEmpty()) {
+            for (pkg in allowedPackages) {
+                if (pkg.equals(packageName, ignoreCase = true)) continue
                 try {
-                    builder.addAllowedApplication(rule.value)
+                    builder.addAllowedApplication(pkg)
                     allowedCount++
-                    VpnLogger.log("Per-App (VPN): '${rule.value}' направлено в туннель")
+                    val kind = if (pkg in companionPackages) "зависимость" else "VPN"
+                    VpnLogger.log("Per-App ($kind): '$pkg' направлено в туннель")
                 } catch (e: Exception) {
-                    VpnLogger.log("Предупреждение: не удалось добавить '${rule.value}' в VPN: ${e.message}")
+                    VpnLogger.log("Предупреждение: не удалось добавить '$pkg' в VPN: ${e.message}")
                 }
             }
             if (allowedCount > 0) {

@@ -330,15 +330,14 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `RulePresetEngine resolves apps and domains and toggles active state`() = runTest {
+    fun `RulePresetEngine resolves domains cleanly and cleans up legacy app rules on toggle off`() = runTest {
         val installed = setOf(
             "com.google.android.youtube",
             "app.revanced.android.youtube",
             "com.discord"
         )
         val ytSpecs = RulePresetEngine.resolveRules(RulePreset.YOUTUBE, installed)
-        assertTrue(ytSpecs.any { it.type == RoutingRule.TYPE_PROCESS && it.value == "com.google.android.youtube" && it.action == RoutingRule.ACTION_PROXY })
-        assertTrue(ytSpecs.any { it.type == RoutingRule.TYPE_PROCESS && it.value == "app.revanced.android.youtube" && it.action == RoutingRule.ACTION_PROXY })
+        assertTrue(ytSpecs.none { it.type == RoutingRule.TYPE_PROCESS })
         assertTrue(ytSpecs.any { it.type == RoutingRule.TYPE_DOMAIN && it.value == "youtube.com" && it.action == RoutingRule.ACTION_PROXY })
 
         assertFalse(RulePresetEngine.isActive(RulePreset.YOUTUBE, emptyList()))
@@ -346,11 +345,15 @@ class ExampleRobolectricTest {
         for (spec in ytSpecs) {
             ruleRepo.insertRuleWithNormalization(spec.type, spec.value, spec.action)
         }
+        // Simulate legacy TYPE_PROCESS rule from older app version
+        ruleRepo.insertRuleWithNormalization(RoutingRule.TYPE_PROCESS, "com.google.android.youtube", RoutingRule.ACTION_PROXY)
+
         val storedAfterOn = database.routingRuleDao().getAllRules()
         assertTrue(RulePresetEngine.isActive(RulePreset.YOUTUBE, storedAfterOn))
         assertFalse(RulePresetEngine.isActive(RulePreset.DISCORD, storedAfterOn))
+        assertFalse(RulePresetEngine.isActive(RulePreset.GEMINI_GOOGLE, storedAfterOn))
 
-        // Toggle off deletes preset rules
+        // Toggle off deletes domain rules AND legacy app rules for the preset
         val toDelete = storedAfterOn.filter { RulePresetEngine.matchesPresetRule(RulePreset.YOUTUBE, it) }
         for (rule in toDelete) {
             ruleRepo.deleteRule(rule)
