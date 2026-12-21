@@ -2,7 +2,7 @@
 
 Нативный Android VPN-клиент для протоколов **VLESS** и **Hysteria 2** на базе **Kotlin** и **Jetpack Compose (Material 3)** с двухъядерной архитектурой (**sing-box** + **Xray-core** + **hevtunnel**).
 
-> Текущая версия: **v1.1.0** (`versionCode = 2`)
+> Текущая версия: **v1.2.0** (`versionCode = 3`)
 
 ## Основные возможности
 
@@ -54,8 +54,8 @@
 Универсальный APK (`~168 МБ` с двумя ядрами и geo-базами) превышает лимит обычного `git push` (100 МБ), поэтому публикация готовых APK автоматизирована через **GitHub Actions**:
 
 - **Публикация релиза с APK** (`.github/workflows/release.yml`):
-  - **Автоматически** при пуше тега вида `v1.1.0` (`git tag v1.1.0 && git push origin v1.1.0`), либо
-  - **В один клик** во вкладке **Actions → Build & Release APK → Run workflow** (создаст релиз `v1.1.0` с прикреплённым `.apk` и `SHA256SUMS.txt`).
+  - **Автоматически** при пуше тега вида `v1.2.0` (`git tag v1.2.0 && git push origin v1.2.0`), либо
+  - **В один клик** во вкладке **Actions → Build & Release APK → Run workflow** (создаст релиз `v1.2.0` с прикреплённым `.apk` и `SHA256SUMS.txt`).
   - Без дополнительных секретов собирается универсальный APK с постоянным ключом `debug.keystore.base64` (поддерживает обновление поверх старой версии без переустановки). Если задать секреты репозитория `RELEASE_KEYSTORE_BASE64`, `STORE_PASSWORD` и `KEY_PASSWORD` (`keyAlias = "upload"`), автоматически собирается R8-релизный APK.
 - **Сборка на каждый пуш** (`.github/workflows/ci.yml`): прогоняет автотесты и прикладывает свежий APK в **Artifacts** на каждый коммит в `main`.
 

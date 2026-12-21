@@ -5,26 +5,21 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Soft dreamy lilac transmission crescent arc -->
+    <!-- Clean lavender-violet transmission arc (#8355D6) -->
     <path
         android:fillColor="#00000000"
-        android:strokeColor="#9A66EA"
+        android:strokeColor="#FF8355D6"
         android:strokeWidth="3.5"
         android:strokeLineCap="round"
         android:pathData="M 36,32 C 42,26 66,26 72,32" />
 
-    <!-- Sakura pink connection sparkle orb -->
+    <!-- Raspberry-pink connection orb (#C93D7E) -->
     <path
-        android:fillColor="#E4569E"
+        android:fillColor="#FFC93D7E"
         android:pathData="M 54,23 A 4.2,4.2 0 1,1 54,22.9 Z" />
 
-    <!-- Soft pearl highlight behind the geometric V -->
+    <!-- Crisp geometric 'V' in saturated raspberry-pink (#C93D7E) -->
     <path
-        android:fillColor="#88FFFFFF"
-        android:pathData="M34.5,41 L43.5,41 L54,66.5 L64.5,41 L73.5,41 L58.5,76 L49.5,76 Z" />
-
-    <!-- Bold berry-rose geometric 'V' representing Vlessok -->
-    <path
-        android:fillColor="#C93B80"
+        android:fillColor="#FFC93D7E"
         android:pathData="M36,40 L44,40 L54,64 L64,40 L72,40 L58,74 L50,74 Z" />
 </vector>

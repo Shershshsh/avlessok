@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Тег релиза (например v1.1.0; пусто = взять versionName из app/build.gradle.kts)'
+        description: 'Тег релиза (например v1.2.0; пусто = взять versionName из app/build.gradle.kts)'
         required: false
         default: ''
       prerelease:
@@ -152,7 +152,7 @@ jobs:
 
           ### Встроенные ядра
           - **Xray-core** \`v26.11.9\` (\`arm64-v8a\`, \`x86_64\`) — VLESS XHTTP / SplitHTTP, REALITY, \`pqv\` (\`mldsa65Verify\`), VLESS \`encryption\`
-          - **sing-box** \`v1.14.8\` (\`arm64-v8a\`, \`armeabi-v7a\`, \`x86_64\`, \`x86\`) — Hysteria 2 (QUIC, Port Hopping, Salamander), VLESS TCP / WS / gRPC / HTTPUpgrade
+          - **sing-box** \`v1.14.8\` (\`arm64-v8a\`, \`x86_64\`) — Hysteria 2 (QUIC, Port Hopping, Salamander), VLESS TCP / WS / gRPC / HTTPUpgrade
 
           ### Файл и проверка целостности
           - **APK:** \`${OUT_APK}\` (${APK_SIZE})

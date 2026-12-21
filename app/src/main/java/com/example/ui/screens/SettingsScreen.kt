@@ -43,6 +43,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.network.TrafficFormatter
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.TabularNumberTextStyle
 import com.example.ui.viewmodel.VpnViewModel
 import com.example.vpn.VlessVpnService
 
@@ -134,12 +135,13 @@ fun SettingsScreen(
         // Card 1: Convenience & Android System Integration
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(22.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
         ) {
             Column(
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier.padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Text(
@@ -301,7 +303,7 @@ fun SettingsScreen(
                                 Icon(
                                     imageVector = Icons.Default.Notifications,
                                     contentDescription = null,
-                                    tint = if (notificationsGranted) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                                    tint = if (notificationsGranted) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
@@ -347,12 +349,13 @@ fun SettingsScreen(
         // Card 2: Unified Diagnostics & Live Event Log Hub
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(22.dp),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
         ) {
             Column(
-                modifier = Modifier.padding(16.dp),
+                modifier = Modifier.padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
@@ -367,7 +370,7 @@ fun SettingsScreen(
                         Icon(
                             imageVector = Icons.Default.BugReport,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = MaterialTheme.colorScheme.secondary,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
@@ -379,21 +382,21 @@ fun SettingsScreen(
                     }
                     Text(
                         text = TrafficFormatter.formatBytes(logSizeBytes),
+                        style = TabularNumberTextStyle,
                         fontSize = 11.sp,
-                        fontFamily = MonoFontFamily,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
                 // Live Core Status Summary
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.12f)),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(10.dp),
+                        modifier = Modifier.padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
                         Text(
@@ -423,9 +426,9 @@ fun SettingsScreen(
 
                 // Collapsible Live Log Feed
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f)),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -444,8 +447,8 @@ fun SettingsScreen(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 val indicatorColor = when (vpnState) {
-                                    VlessVpnService.ConnectionStatus.CONNECTED -> MaterialTheme.colorScheme.secondary
-                                    VlessVpnService.ConnectionStatus.CONNECTING -> MaterialTheme.colorScheme.primary
+                                    VlessVpnService.ConnectionStatus.CONNECTED -> MaterialTheme.colorScheme.tertiary
+                                    VlessVpnService.ConnectionStatus.CONNECTING -> MaterialTheme.colorScheme.secondary
                                     else -> MaterialTheme.colorScheme.outline
                                 }
                                 Box(
@@ -544,7 +547,7 @@ fun SettingsScreen(
                 Button(
                     onClick = { onShareDiagnostics?.invoke() },
                     enabled = onShareDiagnostics != null,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -570,7 +573,7 @@ fun SettingsScreen(
                             clipboard.setPrimaryClip(ClipData.newPlainText("vlessok_diagnostics", text))
                         }
                     },
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -591,7 +594,7 @@ fun SettingsScreen(
                 ) {
                     OutlinedButton(
                         onClick = { viewModel.clearLogs() },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(16.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -605,7 +608,7 @@ fun SettingsScreen(
 
                     OutlinedButton(
                         onClick = { showResetConfirm = true },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(16.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         modifier = Modifier
                             .weight(1f)

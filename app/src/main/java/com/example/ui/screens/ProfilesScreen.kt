@@ -29,6 +29,7 @@ import com.example.data.VlessProfile
 import com.example.network.TrafficFormatter
 import com.example.parser.VlessUrlParser
 import com.example.ui.theme.MonoFontFamily
+import com.example.ui.theme.TabularNumberTextStyle
 import com.example.ui.viewmodel.VpnViewModel
 import com.example.vpn.VlessVpnService
 import java.text.SimpleDateFormat
@@ -68,8 +69,14 @@ fun ProfilesScreen(
                 icon = { Icon(Icons.Default.Add, contentDescription = "Импортировать профиль или подписку") },
                 text = { Text("Добавить ключ") },
                 shape = RoundedCornerShape(20.dp),
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                elevation = FloatingActionButtonDefaults.elevation(
+                    defaultElevation = 2.dp,
+                    pressedElevation = 4.dp,
+                    focusedElevation = 2.dp,
+                    hoveredElevation = 3.dp
+                ),
                 modifier = Modifier.testTag("import_profile_fab")
             )
         },
@@ -481,17 +488,18 @@ private fun SubscriptionCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("subscription_card_${subscription.id}"),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(20.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+            containerColor = MaterialTheme.colorScheme.secondaryContainer
         ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -596,8 +604,8 @@ private fun SubscriptionCard(
             if (metaParts.isNotEmpty()) {
                 Text(
                     text = metaParts.joinToString(" • "),
+                    style = TabularNumberTextStyle,
                     fontSize = 11.sp,
-                    fontFamily = MonoFontFamily,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -620,23 +628,24 @@ fun ProfileItemCard(
     onDelete: () -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)
-    val cardBg = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surface
-    val badgeTint = if (profile.isHysteria2) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
+    val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+    val cardBg = if (isSelected) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface
+    val badgeTint = if (profile.isHysteria2) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onSelect() }
             .testTag("profile_card_${profile.id}"),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(20.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
         colors = CardDefaults.cardColors(containerColor = cardBg),
         border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                .padding(start = 6.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             RadioButton(
@@ -662,25 +671,25 @@ fun ProfileItemCard(
                     if (isConnectedActive) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.22f))
-                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.tertiaryContainer)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
                                 .testTag("active_profile_badge_${profile.id}")
                         ) {
                             Text(
                                 text = "АКТИВЕН",
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = MaterialTheme.colorScheme.secondary
+                                color = MaterialTheme.colorScheme.tertiary
                             )
                         }
                     }
 
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(badgeTint.copy(alpha = 0.16f))
-                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(badgeTint.copy(alpha = 0.14f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text(
                             text = profile.protocolBadge,
@@ -693,19 +702,19 @@ fun ProfileItemCard(
                     if (hasLatencyEntry) {
                         val badgeColor = when {
                             latencyMs == null -> MaterialTheme.colorScheme.error
-                            latencyMs < 120L -> MaterialTheme.colorScheme.secondary
-                            else -> MaterialTheme.colorScheme.primary
+                            latencyMs < 120L -> MaterialTheme.colorScheme.tertiary
+                            else -> MaterialTheme.colorScheme.secondary
                         }
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
+                                .clip(RoundedCornerShape(8.dp))
                                 .background(badgeColor.copy(alpha = 0.14f))
-                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Text(
                                 text = latencyMs?.let { "$it мс" } ?: "Таймаут",
+                                style = TabularNumberTextStyle,
                                 fontSize = 9.sp,
-                                fontFamily = MonoFontFamily,
                                 fontWeight = FontWeight.Bold,
                                 color = badgeColor
                             )
