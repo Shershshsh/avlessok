@@ -52,8 +52,8 @@ class BootReceiver : BroadcastReceiver() {
                     this.action = VlessVpnService.ACTION_START
                     putExtra(VlessVpnService.EXTRA_PROFILE_ID, selected.id)
                     putExtra(VlessVpnService.EXTRA_ROUTING_MODE, settings.routingMode)
-                    putExtra(VlessVpnService.EXTRA_DNS_LEAK, settings.dnsLeakProtection)
-                    putExtra(VlessVpnService.EXTRA_BLOCK_IPV6, settings.blockIpv6)
+                    putExtra(VlessVpnService.EXTRA_DNS_LEAK, true)
+                    putExtra(VlessVpnService.EXTRA_BLOCK_IPV6, true)
                     putExtra(VlessVpnService.EXTRA_MTU, MtuDetector.AUTO_MTU)
                 }
 

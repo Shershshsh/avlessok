@@ -40,8 +40,7 @@ object DiagnosticReportBuilder {
         val statusSummary = buildString {
             appendLine("Status: ${snapshot.status.name}")
             appendLine("RoutingMode: ${snapshot.settings.routingMode}")
-            appendLine("DnsLeakProtection: ${snapshot.settings.dnsLeakProtection}")
-            appendLine("BlockIpv6: ${snapshot.settings.blockIpv6}")
+            appendLine("SecurityPolicy: IPv4-only (IPv6 blocked) + DoH DNS-leak protection (always on)")
             appendLine("AutoConnectOnBoot: ${snapshot.settings.autoConnectOnBoot}")
             if (targetProfile != null) {
                 appendLine(

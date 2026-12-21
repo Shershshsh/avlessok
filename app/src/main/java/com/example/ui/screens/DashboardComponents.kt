@@ -48,8 +48,6 @@ fun HeroConnectionStage(
     hasAnyProfiles: Boolean,
     routingMode: String,
     proxyRulesCount: Int,
-    dnsLeakEnabled: Boolean,
-    blockIpv6Enabled: Boolean,
     onAddFirstProfile: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -61,6 +59,7 @@ fun HeroConnectionStage(
         targetValue = when {
             isConnected -> MaterialTheme.colorScheme.secondary
             isBusy -> MaterialTheme.colorScheme.primary
+            hasAnyProfiles -> MaterialTheme.colorScheme.primary
             else -> MaterialTheme.colorScheme.outline
         },
         animationSpec = tween(350),
@@ -68,9 +67,10 @@ fun HeroConnectionStage(
     )
     val badgeBg by animateColorAsState(
         targetValue = when {
-            isConnected -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-            isBusy -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
-            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+            isConnected -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+            isBusy -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+            hasAnyProfiles -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
         },
         animationSpec = tween(350),
         label = "hero_badge_bg"
@@ -83,41 +83,53 @@ fun HeroConnectionStage(
         else -> if (hasAnyProfiles) "Готов к подключению" else "Добавьте первый ключ"
     }
 
+    val modeSummary = if (routingMode == "GLOBAL") {
+        "Весь трафик через VPN"
+    } else {
+        "По правилам ($proxyRulesCount)"
+    }
+
     val subtitle = when {
         isConnected -> {
-            val modeSummary = if (routingMode == "GLOBAL") {
-                "Весь трафик через VPN"
-            } else {
-                "По правилам ($proxyRulesCount)"
-            }
             if (!profileName.isNullOrBlank()) "$profileName • $modeSummary" else modeSummary
         }
         isBusy -> profileName ?: "Настройка защищённого канала..."
         hasAnyProfiles -> {
-            val protection = buildString {
-                append(if (dnsLeakEnabled) "DNS-защита" else "Локальный DNS")
-                append(" • ")
-                append(if (blockIpv6Enabled) "IPv6-блок" else "IPv6 открыт")
-            }
-            protection
+            if (!profileName.isNullOrBlank()) "$profileName • $modeSummary" else modeSummary
         }
         else -> "Вставьте ссылку vless://, hy2:// или подписку — остальное настроим сами"
     }
+
+    val secondaryGlow = MaterialTheme.colorScheme.secondary
+    val primaryGlow = MaterialTheme.colorScheme.primary
+    val emblemBrush = Brush.linearGradient(
+        colors = if (isConnected) {
+            listOf(
+                MaterialTheme.colorScheme.secondaryContainer,
+                MaterialTheme.colorScheme.primaryContainer
+            )
+        } else {
+            listOf(
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.75f)
+            )
+        }
+    )
 
     Card(
         modifier = modifier
             .fillMaxWidth()
             .testTag("hero_status_card"),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(28.dp),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surface
         ),
         border = BorderStroke(
             width = 1.dp,
             color = if (isConnected) {
-                MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)
+                MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)
             } else {
-                MaterialTheme.colorScheme.outline.copy(alpha = 0.14f)
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
             }
         )
     ) {
@@ -125,18 +137,32 @@ fun HeroConnectionStage(
             modifier = Modifier
                 .fillMaxSize()
                 .drawBehind {
-                    val glowRadius = size.minDimension * 0.85f
+                    val glowRadius = size.minDimension * 0.92f
+                    // Soft sakura-pink ambient bloom (upper-left)
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                accentColor.copy(alpha = if (isConnected) 0.18f else 0.08f),
+                                primaryGlow.copy(alpha = if (isConnected) 0.22f else 0.14f),
                                 Color.Transparent
                             ),
-                            center = Offset(size.width / 2f, size.height * 0.42f),
+                            center = Offset(size.width * 0.28f, size.height * 0.30f),
                             radius = glowRadius.coerceAtLeast(1f)
                         ),
                         radius = glowRadius,
-                        center = Offset(size.width / 2f, size.height * 0.42f)
+                        center = Offset(size.width * 0.28f, size.height * 0.30f)
+                    )
+                    // Soft dreamy lilac ambient bloom (lower-right)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                secondaryGlow.copy(alpha = if (isConnected) 0.24f else 0.13f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.74f, size.height * 0.62f),
+                            radius = glowRadius.coerceAtLeast(1f)
+                        ),
+                        radius = glowRadius,
+                        center = Offset(size.width * 0.74f, size.height * 0.62f)
                     )
                 }
                 .padding(horizontal = 20.dp, vertical = 16.dp),
@@ -148,10 +174,10 @@ fun HeroConnectionStage(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(72.dp)
+                        .size(78.dp)
                         .clip(CircleShape)
-                        .background(badgeBg)
-                        .border(1.5.dp, accentColor.copy(alpha = 0.4f), CircleShape),
+                        .background(if (hasAnyProfiles || isConnected) emblemBrush else Brush.linearGradient(listOf(badgeBg, badgeBg)))
+                        .border(1.5.dp, accentColor.copy(alpha = 0.45f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     if (isBusy) {
@@ -204,7 +230,7 @@ fun HeroConnectionStage(
                     Spacer(modifier = Modifier.height(14.dp))
                     Button(
                         onClick = onAddFirstProfile,
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("empty_add_key_cta")
@@ -338,11 +364,11 @@ fun LiveTelemetryCard(
         modifier = modifier
             .fillMaxWidth()
             .testTag("live_telemetry_card"),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.28f)
+            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.38f)
         ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.25f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.30f))
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -414,14 +440,17 @@ fun LiveTelemetryCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "Трафик: ${TrafficFormatter.formatBytes(sessionRxBytes + sessionTxBytes)}",
                     fontSize = 11.sp,
                     fontFamily = MonoFontFamily,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
 
                 Surface(
@@ -550,11 +579,11 @@ fun BottomControlDock(
 
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(24.dp),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
         ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
     ) {
         Column(
             modifier = Modifier
@@ -600,12 +629,12 @@ fun BottomControlDock(
 
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.95f))
                         .border(
                             1.dp,
-                            MaterialTheme.colorScheme.outline.copy(alpha = 0.16f),
-                            RoundedCornerShape(12.dp)
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.24f),
+                            RoundedCornerShape(16.dp)
                         )
                         .padding(3.dp),
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -615,7 +644,7 @@ fun BottomControlDock(
                             .minimumInteractiveComponentSize()
                             .widthIn(min = 72.dp)
                             .heightIn(min = 42.dp)
-                            .clip(RoundedCornerShape(9.dp))
+                            .clip(RoundedCornerShape(13.dp))
                             .background(ruleBg)
                             .clickable { onSetMode("RULE") }
                             .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -635,7 +664,7 @@ fun BottomControlDock(
                             .minimumInteractiveComponentSize()
                             .widthIn(min = 72.dp)
                             .heightIn(min = 42.dp)
-                            .clip(RoundedCornerShape(9.dp))
+                            .clip(RoundedCornerShape(13.dp))
                             .background(globalBg)
                             .clickable { onSetMode("GLOBAL") }
                             .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -653,12 +682,18 @@ fun BottomControlDock(
                 }
             }
 
-            // Tier 2: Full-width primary Connect/Disconnect CTA
+            // Tier 2: Full-width primary Connect/Disconnect CTA (soft sakura-to-lilac gradient when idle)
+            val ctaGradient = Brush.horizontalGradient(
+                colors = listOf(
+                    MaterialTheme.colorScheme.primary,
+                    MaterialTheme.colorScheme.secondary
+                )
+            )
             Surface(
                 onClick = onToggleConnection,
                 interactionSource = interactionSource,
-                shape = RoundedCornerShape(14.dp),
-                color = ctaContainerColor,
+                shape = RoundedCornerShape(18.dp),
+                color = if (!isConnected && !isBusy) Color.Transparent else ctaContainerColor,
                 contentColor = ctaContentColor,
                 border = if (ctaBorderColor != Color.Transparent) {
                     BorderStroke(1.dp, ctaBorderColor)
@@ -674,6 +709,13 @@ fun BottomControlDock(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .then(
+                            if (!isConnected && !isBusy) {
+                                Modifier.background(ctaGradient, RoundedCornerShape(18.dp))
+                            } else {
+                                Modifier
+                            }
+                        )
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
@@ -730,9 +772,9 @@ fun InfoChip(
                     Modifier
                 }
             ),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.24f))
     ) {
         Row(
             modifier = Modifier

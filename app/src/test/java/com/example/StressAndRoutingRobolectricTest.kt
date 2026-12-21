@@ -2,15 +2,19 @@ package com.example
 
 import android.app.Application
 import android.os.Looper
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTouchHeightIsEqualTo
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.dp
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.config.SingBoxConfigGenerator
@@ -321,12 +325,11 @@ class StressAndRoutingRobolectricTest {
 
     @Test
     @Config(sdk = [34], qualifiers = "w411dp-h891dp")
-    fun settingsScreen_omitsManualMtuAndSupportsDiagnosticsAndReset() {
-        viewModel.toggleDnsLeak(false)
-        viewModel.toggleBlockIpv6(false)
+    fun settingsScreen_omitsRedundantTogglesAndHostsUnifiedDiagnostics() {
+        viewModel.setRoutingMode("GLOBAL")
         viewModel.toggleAutoConnectOnBoot(true)
         awaitCondition {
-            !viewModel.dnsLeakEnabled.value && !viewModel.blockIpv6Enabled.value && viewModel.autoConnectOnBootEnabled.value
+            viewModel.routingMode.value == "GLOBAL" && viewModel.autoConnectOnBootEnabled.value
         }
 
         var shared = false
@@ -342,10 +345,17 @@ class StressAndRoutingRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        // Manual MTU chips and duplicate mode switcher are removed for simplicity
+        // Manual MTU, IPv6, DNS leak, and duplicate mode switcher are all removed
         composeTestRule.onNodeWithTag("mtu_option_1380").assertDoesNotExist()
         composeTestRule.onNodeWithTag("mtu_option_auto").assertDoesNotExist()
         composeTestRule.onNodeWithTag("settings_mode_rule").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("switch_dns_leak").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("switch_block_ipv6").assertDoesNotExist()
+
+        // Unified collapsible live log feed lives inside Settings
+        composeTestRule.onNodeWithTag("diagnostics_log_toggle").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_live_log_feed").performScrollTo().assertIsDisplayed()
 
         // Diagnostics share & copy actions work
         composeTestRule.onNodeWithTag("share_diagnostics_button").performScrollTo().performClick()
@@ -353,14 +363,17 @@ class StressAndRoutingRobolectricTest {
         composeTestRule.onNodeWithTag("copy_diagnostics_button").performScrollTo().performClick()
         assertTrue(copied)
 
+        // Minimal version footer omits technical boilerplate
+        composeTestRule.onNodeWithTag("app_version_footer").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Keystore", substring = true).assertDoesNotExist()
+
         // Reset settings dialog restores defaults cleanly
         composeTestRule.onNodeWithTag("reset_settings_button").performScrollTo().performClick()
         composeTestRule.onNodeWithTag("confirm_reset_settings_button").performClick()
         awaitCondition {
-            viewModel.dnsLeakEnabled.value && viewModel.blockIpv6Enabled.value && !viewModel.autoConnectOnBootEnabled.value
+            viewModel.routingMode.value == "RULE" && !viewModel.autoConnectOnBootEnabled.value
         }
-        assertTrue(viewModel.dnsLeakEnabled.value)
-        assertTrue(viewModel.blockIpv6Enabled.value)
+        assertEquals("RULE", viewModel.routingMode.value)
         assertFalse(viewModel.autoConnectOnBootEnabled.value)
     }
 
@@ -1040,5 +1053,164 @@ class StressAndRoutingRobolectricTest {
         composeTestRule.onNodeWithTag("hero_status_card").assertIsDisplayed()
         composeTestRule.onNodeWithTag("empty_add_key_cta").assertIsDisplayed().performClick()
         assertTrue(navigatedToProfiles)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w411dp-h891dp")
+    fun rulesScreen_filtersByCategoryTabsAndSearchQuery() {
+        val insertedRules = runBlocking {
+            ruleRepo.insertRuleWithNormalization(RoutingRule.TYPE_PROCESS, "org.telegram.messenger", RoutingRule.ACTION_PROXY)
+            ruleRepo.insertRuleWithNormalization(RoutingRule.TYPE_DOMAIN, "youtube.com", RoutingRule.ACTION_PROXY)
+            ruleRepo.insertRuleWithNormalization(RoutingRule.TYPE_DOMAIN, "185.60.216.0/22", RoutingRule.ACTION_PROXY)
+            ruleRepo.insertRuleWithNormalization(RoutingRule.TYPE_GEOIP, "us", RoutingRule.ACTION_PROXY)
+            ruleRepo.getAllRules()
+        }
+        assertEquals(4, insertedRules.size)
+
+        // Pure helper classification checks
+        assertEquals(
+            com.example.ui.screens.RuleCategoryFilter.APPS,
+            com.example.ui.screens.classifyRuleCategory(insertedRules.first { it.value == "org.telegram.messenger" })
+        )
+        assertEquals(
+            com.example.ui.screens.RuleCategoryFilter.DOMAINS,
+            com.example.ui.screens.classifyRuleCategory(insertedRules.first { it.value == "youtube.com" })
+        )
+        assertEquals(
+            com.example.ui.screens.RuleCategoryFilter.IP,
+            com.example.ui.screens.classifyRuleCategory(insertedRules.first { it.value == "185.60.216.0/22" })
+        )
+        assertEquals(
+            com.example.ui.screens.RuleCategoryFilter.IP,
+            com.example.ui.screens.classifyRuleCategory(insertedRules.first { it.type == RoutingRule.TYPE_GEOIP })
+        )
+
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                RulesScreen(viewModel = viewModel)
+            }
+        }
+        awaitCondition { viewModel.routingRules.value.size == 4 }
+        composeTestRule.waitForIdle()
+
+        // Filter by IP tab: CIDR + GEOIP visible, domain & app hidden
+        composeTestRule.onNodeWithTag("rules_filter_ip").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("185.60.216.0/22").assertIsDisplayed()
+        composeTestRule.onNodeWithText("youtube.com").assertDoesNotExist()
+        composeTestRule.onNodeWithText("org.telegram.messenger").assertDoesNotExist()
+
+        // Filter by Apps tab: Telegram package visible, domain hidden
+        composeTestRule.onNodeWithTag("rules_filter_apps").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("org.telegram.messenger").assertIsDisplayed()
+        composeTestRule.onNodeWithText("185.60.216.0/22").assertDoesNotExist()
+
+        // Open search and type unmatched query -> shows empty filter state and reset button
+        composeTestRule.onNodeWithTag("rules_search_toggle").performClick()
+        composeTestRule.onNodeWithTag("rules_search_input").performTextInput("nonexistent-host")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("rules_empty_filter_state").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("reset_rules_filter_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("youtube.com").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w360dp-h640dp")
+    fun compactPhoneLayout_dashboardAndProfilesButtonsMeet48dpTouchTargets() {
+        val subId = runBlocking {
+            subRepo.upsert(
+                Subscription(
+                    name = "CompactSub",
+                    url = "https://example.com/sub",
+                    profileCount = 2
+                )
+            )
+        }
+        val p1Id = runBlocking {
+            profileRepo.insert(
+                VlessProfile.createSecure(
+                    name = "Frankfurt Primary Ultra Fast Node",
+                    server = "de1.example.com",
+                    port = 443,
+                    uuidStr = "a5b4c3d2-1111-2222-3333-44445555ab89",
+                    type = "xhttp",
+                    security = "reality",
+                    pbkStr = "tjB9testPbk",
+                    subscriptionId = subId,
+                    isSelected = true
+                )
+            )
+        }
+        runBlocking {
+            profileRepo.insert(
+                VlessProfile.createSecure(
+                    name = "Helsinki HY2 Node",
+                    server = "fi1.example.com",
+                    port = 8443,
+                    uuidStr = "hy2pass",
+                    protocol = VlessProfile.PROTOCOL_HYSTERIA2,
+                    type = "quic",
+                    security = "tls",
+                    mport = "20000-30000",
+                    subscriptionId = subId
+                )
+            )
+            profileRepo.selectProfile(p1Id)
+        }
+
+        var navigatedDiagnostics = false
+        val activeTab = androidx.compose.runtime.mutableStateOf("DASHBOARD")
+
+        composeTestRule.setContent {
+            MyApplicationTheme(darkTheme = true) {
+                when (activeTab.value) {
+                    "DASHBOARD" -> com.example.ui.screens.DashboardScreen(
+                        viewModel = viewModel,
+                        onNavigateToProfiles = {},
+                        onNavigateToDiagnostics = { navigatedDiagnostics = true }
+                    )
+                    "PROFILES" -> com.example.ui.screens.ProfilesScreen(viewModel = viewModel)
+                    "SETTINGS" -> SettingsScreen(
+                        viewModel = viewModel,
+                        initialExpandDiagnostics = true,
+                        onShareDiagnostics = {}
+                    )
+                }
+            }
+        }
+        awaitCondition { viewModel.allProfiles.value.size == 2 }
+        composeTestRule.waitForIdle()
+
+        // Dashboard compact layout touch targets
+        composeTestRule.onNodeWithTag("vpn_connect_button").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("mode_rule_chip").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("mode_global_chip").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("latency_chip").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("profile_selector_card").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+
+        // Switch to Profiles on compact 360dp width with both Subscription + 2 Profiles
+        activeTab.value = "PROFILES"
+        composeTestRule.waitForIdle()
+        awaitCondition { viewModel.allSubscriptions.value.size == 1 }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("refresh_all_subscriptions_button").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("ping_all_profiles_button").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("import_profile_fab").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("profile_menu_$p1Id").assertTouchHeightIsEqualTo(48.dp)
+
+        // Switch to Settings with initialExpandDiagnostics = true
+        activeTab.value = "SETTINGS"
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_live_log_feed").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("pin_quick_tile_button").performScrollTo().assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("open_vpn_settings_button").performScrollTo().assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("diagnostics_log_toggle").performScrollTo().assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("share_diagnostics_button").performScrollTo().assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("copy_diagnostics_button").performScrollTo().assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("clear_logs_settings_button").performScrollTo().assertHeightIsAtLeast(48.dp)
+        composeTestRule.onNodeWithTag("reset_settings_button").performScrollTo().assertHeightIsAtLeast(48.dp)
+        assertFalse(navigatedDiagnostics)
     }
 }

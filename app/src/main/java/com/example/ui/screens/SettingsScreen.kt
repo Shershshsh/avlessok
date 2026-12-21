@@ -4,9 +4,16 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -14,7 +21,8 @@ import androidx.compose.material.icons.automirrored.filled.AddToHomeScreen
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.RestartAlt
@@ -22,23 +30,28 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.network.TrafficFormatter
+import com.example.ui.theme.MonoFontFamily
 import com.example.ui.viewmodel.VpnViewModel
+import com.example.vpn.VlessVpnService
 
 @Composable
 fun SettingsScreen(
     viewModel: VpnViewModel,
     notificationsGranted: Boolean = true,
+    initialExpandDiagnostics: Boolean = false,
+    onDiagnosticsExpandConsumed: () -> Unit = {},
     onRequestNotifications: () -> Unit = {},
     onOpenAppSettings: () -> Unit = {},
     onRequestPinQuickTile: () -> Unit = {},
@@ -48,13 +61,27 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val dnsLeakEnabled by viewModel.dnsLeakEnabled.collectAsStateWithLifecycle()
-    val blockIpv6Enabled by viewModel.blockIpv6Enabled.collectAsStateWithLifecycle()
     val autoConnectOnBootEnabled by viewModel.autoConnectOnBootEnabled.collectAsStateWithLifecycle()
+    val vpnState by viewModel.vpnState.collectAsStateWithLifecycle()
     val logs by viewModel.logs.collectAsStateWithLifecycle()
+    val singBoxPid by viewModel.singBoxPid.collectAsStateWithLifecycle()
+    val singBoxLastOutput by viewModel.singBoxLastOutput.collectAsStateWithLifecycle()
+    val tunFd by viewModel.tunFd.collectAsStateWithLifecycle()
+    val singBoxVersion by viewModel.singBoxVersion.collectAsStateWithLifecycle()
+    val activeMtuSummary by viewModel.activeMtuSummary.collectAsStateWithLifecycle()
 
     var showResetConfirm by remember { mutableStateOf(false) }
+    var isLogExpanded by rememberSaveable { mutableStateOf(initialExpandDiagnostics) }
+    val scrollState = rememberScrollState()
     val logSizeBytes = remember(logs.size) { viewModel.getDiagnosticLogSizeBytes() }
+
+    LaunchedEffect(initialExpandDiagnostics) {
+        if (initialExpandDiagnostics) {
+            isLogExpanded = true
+            onDiagnosticsExpandConsumed()
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
+    }
 
     if (showResetConfirm) {
         AlertDialog(
@@ -62,7 +89,7 @@ fun SettingsScreen(
             title = { Text("Сбросить настройки?") },
             text = {
                 Text(
-                    "Режим работы, DNS-защита, IPv6-блок и автозапуск вернутся к стандартным значениям. Ваши серверы и правила сохранятся."
+                    "Режим маршрутизации и автозапуск после перезагрузки вернутся к стандартным значениям. Ваши серверы и правила сохранятся."
                 )
             },
             confirmButton = {
@@ -92,7 +119,7 @@ fun SettingsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
@@ -104,77 +131,7 @@ fun SettingsScreen(
             letterSpacing = 1.sp
         )
 
-        // Card 1: Protection
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                Text(
-                    text = "Защита соединения",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colorScheme.primary
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(
-                            text = "Защита от утечки DNS",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Скрывает DNS-запросы от провайдера через защищённый HTTPS DNS внутри туннеля.",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = dnsLeakEnabled,
-                        onCheckedChange = { viewModel.toggleDnsLeak(it) },
-                        modifier = Modifier.testTag("switch_dns_leak")
-                    )
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(
-                            text = "Блокировка утечки IPv6",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Не даёт IPv6-трафику уходить в обход VPN напрямую.",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = blockIpv6Enabled,
-                        onCheckedChange = { viewModel.toggleBlockIpv6(it) },
-                        modifier = Modifier.testTag("switch_block_ipv6")
-                    )
-                }
-            }
-        }
-
-        // Card 2: Convenience & Android System Integration
+        // Card 1: Convenience & Android System Integration
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
@@ -198,7 +155,11 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp)
+                    ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -223,15 +184,16 @@ fun SettingsScreen(
                     }
                     Button(
                         onClick = onRequestPinQuickTile,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("pin_quick_tile_button")
                     ) {
-                        Text("Добавить", fontSize = 12.sp)
+                        Text("Добавить", fontSize = 12.sp, maxLines = 1)
                     }
                 }
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
 
                 // Boot Auto-Connect
                 Row(
@@ -239,7 +201,11 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp)
+                    ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -269,7 +235,7 @@ fun SettingsScreen(
                     )
                 }
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
 
                 // System Always-on VPN shortcut
                 Row(
@@ -277,7 +243,11 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp)
+                    ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -302,23 +272,28 @@ fun SettingsScreen(
                     }
                     OutlinedButton(
                         onClick = onOpenVpnSettings,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("open_vpn_settings_button")
                     ) {
-                        Text("Открыть", fontSize = 12.sp)
+                        Text("Открыть", fontSize = 12.sp, maxLines = 1)
                     }
                 }
 
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.12f))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 12.dp)
+                        ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -348,18 +323,20 @@ fun SettingsScreen(
                         if (notificationsGranted) {
                             OutlinedButton(
                                 onClick = onOpenAppSettings,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                                 modifier = Modifier.heightIn(min = 48.dp)
                             ) {
-                                Text("Настройки", fontSize = 12.sp)
+                                Text("Настройки", fontSize = 12.sp, maxLines = 1)
                             }
                         } else {
                             Button(
                                 onClick = onRequestNotifications,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .testTag("enable_notifications_button")
                             ) {
-                                Text("Включить", fontSize = 12.sp)
+                                Text("Включить", fontSize = 12.sp, maxLines = 1)
                             }
                         }
                     }
@@ -367,7 +344,7 @@ fun SettingsScreen(
             }
         }
 
-        // Card 3: Diagnostics & Support (One-Tap Report Export, Redacted Copy, Clear Log, Reset)
+        // Card 2: Unified Diagnostics & Live Event Log Hub
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
@@ -379,25 +356,187 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.BugReport,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.BugReport,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Диагностика и журнал",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     Text(
-                        text = "Диагностика и поддержка",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
-                        color = MaterialTheme.colorScheme.primary
+                        text = TrafficFormatter.formatBytes(logSizeBytes),
+                        fontSize = 11.sp,
+                        fontFamily = MonoFontFamily,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
+                // Live Core Status Summary
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.12f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "Ядро: ${singBoxVersion.ifBlank { "ожидание запуска" }}",
+                            fontSize = 11.sp,
+                            fontFamily = MonoFontFamily,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "PID: ${if (singBoxPid > 0) "$singBoxPid" else "—"} • TUN: ${if (tunFd > 0) "FD $tunFd" else "закрыт"} • MTU: $activeMtuSummary",
+                            fontSize = 11.sp,
+                            fontFamily = MonoFontFamily,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (singBoxLastOutput.isNotBlank()) {
+                            Text(
+                                text = "Вывод: $singBoxLastOutput",
+                                fontSize = 10.sp,
+                                fontFamily = MonoFontFamily,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                // Collapsible Live Log Feed
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable { isLogExpanded = !isLogExpanded }
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .testTag("diagnostics_log_toggle"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                val indicatorColor = when (vpnState) {
+                                    VlessVpnService.ConnectionStatus.CONNECTED -> MaterialTheme.colorScheme.secondary
+                                    VlessVpnService.ConnectionStatus.CONNECTING -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.outline
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .background(indicatorColor, CircleShape)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Журнал событий (${logs.size})",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    val previewLine = logs.lastOrNull() ?: "Событий пока нет"
+                                    Text(
+                                        text = previewLine,
+                                        fontSize = 10.sp,
+                                        fontFamily = MonoFontFamily,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = if (isLogExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = if (isLogExpanded) "Свернуть журнал" else "Показать журнал",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        AnimatedVisibility(visible = isLogExpanded) {
+                            val logListState = rememberLazyListState()
+                            LaunchedEffect(logs.size, isLogExpanded) {
+                                if (isLogExpanded && logs.isNotEmpty()) {
+                                    logListState.animateScrollToItem(logs.size - 1)
+                                }
+                            }
+                            Surface(
+                                color = MaterialTheme.colorScheme.background,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(220.dp)
+                                    .padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
+                                    .testTag("settings_live_log_feed"),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+                            ) {
+                                LazyColumn(
+                                    state = logListState,
+                                    contentPadding = PaddingValues(10.dp),
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    if (logs.isEmpty()) {
+                                        item {
+                                            Text(
+                                                text = "Журнал пуст. Все действия и события VPN будут записываться сюда.",
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontSize = 11.sp,
+                                                fontFamily = MonoFontFamily
+                                            )
+                                        }
+                                    } else {
+                                        items(logs) { logLine ->
+                                            val isError = logLine.contains("ОШИБКА", ignoreCase = true) ||
+                                                logLine.contains("ERROR", ignoreCase = true) ||
+                                                logLine.contains("Сбой", ignoreCase = true)
+                                            Text(
+                                                text = logLine,
+                                                color = if (isError) {
+                                                    MaterialTheme.colorScheme.error
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                },
+                                                fontSize = 11.sp,
+                                                fontFamily = MonoFontFamily,
+                                                modifier = Modifier.padding(vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Text(
-                    text = "Приложение записывает журнал действий и ошибок для быстрого поиска сбоев. Все ключи, UUID и пароли автоматически скрываются перед отправкой. Размер файла: ${TrafficFormatter.formatBytes(logSizeBytes)}.",
+                    text = "Все ключи, UUID и пароли автоматически скрываются перед отправкой.",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -413,7 +552,12 @@ fun SettingsScreen(
                 ) {
                     Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Поделиться отчётом (.txt)", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "Поделиться отчётом (.txt)",
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
                 OutlinedButton(
@@ -434,7 +578,11 @@ fun SettingsScreen(
                 ) {
                     Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Скопировать диагностику (без ключей)")
+                    Text(
+                        text = "Скопировать отчёт",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
                 Row(
@@ -444,6 +592,7 @@ fun SettingsScreen(
                     OutlinedButton(
                         onClick = { viewModel.clearLogs() },
                         shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -451,12 +600,13 @@ fun SettingsScreen(
                     ) {
                         Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Очистить лог", fontSize = 12.sp)
+                        Text("Очистить лог", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
 
                     OutlinedButton(
                         onClick = { showResetConfirm = true },
                         shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -464,45 +614,26 @@ fun SettingsScreen(
                     ) {
                         Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Сбросить", fontSize = 12.sp)
+                        Text("Сбросить", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
         }
 
-        // Compact About Footer
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
-            )
+        // Minimal Version Footer — zero clutter
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp)
+                .testTag("app_version_footer"),
+            contentAlignment = Alignment.Center
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Lock,
-                    contentDescription = "Защита данных",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(28.dp)
-                )
-                Text(
-                    text = "vlessok • v${BuildConfig.VERSION_NAME}",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
-                )
-                Text(
-                    text = "VLESS (Reality, XHTTP, WS, gRPC) и Hysteria 2 • Авто-MTU под Wi-Fi и 4G/5G • Шифрование ключей в Android Keystore AES-GCM.",
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
-            }
+            Text(
+                text = "vlessok • v${BuildConfig.VERSION_NAME}",
+                fontWeight = FontWeight.Medium,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

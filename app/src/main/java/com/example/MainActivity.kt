@@ -209,6 +209,7 @@ private fun MainAppShell(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var currentTab by rememberSaveable { mutableStateOf(AppTab.DASHBOARD) }
+    var expandDiagnosticsInSettings by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     val navigateToTab: (AppTab) -> Unit = { target ->
@@ -216,6 +217,11 @@ private fun MainAppShell(
             currentTab = target
             VpnLogger.logAction("Навигация", "Вкладка: ${target.route}")
         }
+    }
+
+    val navigateToDiagnostics: () -> Unit = {
+        expandDiagnosticsInSettings = true
+        navigateToTab(AppTab.SETTINGS)
     }
 
     val hasNotificationPermission = remember {
@@ -388,14 +394,19 @@ private fun MainAppShell(
                 if (preview is VlessUrlParser.ParseResult.Success) {
                     Button(
                         onClick = { viewModel.confirmImportPendingDeepLink() },
-                        modifier = Modifier.testTag("confirm_deeplink_import_button")
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("confirm_deeplink_import_button")
                     ) {
                         Text("Импортировать")
                     }
                 }
             },
             dismissButton = {
-                TextButton(onClick = { viewModel.dismissPendingDeepLink() }) {
+                TextButton(
+                    onClick = { viewModel.dismissPendingDeepLink() },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
                     Text("Отмена")
                 }
             }
@@ -413,7 +424,10 @@ private fun MainAppShell(
                 )
             },
             confirmButton = {
-                Button(onClick = { showManualTileGuide = false }) {
+                Button(
+                    onClick = { showManualTileGuide = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
                     Text("Понятно")
                 }
             }
@@ -442,6 +456,7 @@ private fun MainAppShell(
         if (isWideScreen) {
             Row(modifier = Modifier.fillMaxSize()) {
                 NavigationRail(
+                    containerColor = MaterialTheme.colorScheme.surface,
                     modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start))
                 ) {
                     Spacer(modifier = Modifier.height(12.dp))
@@ -457,6 +472,13 @@ private fun MainAppShell(
                                 )
                             },
                             label = { Text(stringResource(tab.labelRes)) },
+                            colors = NavigationRailItemDefaults.colors(
+                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            ),
                             modifier = Modifier.testTag(tab.testTag)
                         )
                     }
@@ -478,10 +500,13 @@ private fun MainAppShell(
                             viewModel = viewModel,
                             onNavigateToProfiles = { navigateToTab(AppTab.PROFILES) },
                             onNavigateToRules = { navigateToTab(AppTab.RULES) },
+                            onNavigateToDiagnostics = navigateToDiagnostics,
                             onToggleConnection = onConnectClick,
                             onShowMessage = onShowMessage,
                             onCopyDiagnostics = onCopyDiagnostics,
                             onShareDiagnostics = onShareDiagnostics,
+                            initialExpandDiagnostics = expandDiagnosticsInSettings,
+                            onDiagnosticsExpandConsumed = { expandDiagnosticsInSettings = false },
                             notificationsGranted = hasNotificationPermission.value,
                             onRequestNotifications = onRequestNotificationsFromSettings,
                             onOpenAppSettings = onOpenAppSettingsScreen,
@@ -496,6 +521,8 @@ private fun MainAppShell(
             Scaffold(
                 bottomBar = {
                     NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 2.dp,
                         windowInsets = WindowInsets.navigationBars
                     ) {
                         AppTab.entries.forEach { tab ->
@@ -509,7 +536,14 @@ private fun MainAppShell(
                                         contentDescription = stringResource(tab.labelRes)
                                     )
                                 },
-                                label = { Text(stringResource(tab.labelRes)) },
+                                label = { Text(stringResource(tab.labelRes), maxLines = 1) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                ),
                                 modifier = Modifier.testTag(tab.testTag)
                             )
                         }
@@ -524,10 +558,13 @@ private fun MainAppShell(
                     viewModel = viewModel,
                     onNavigateToProfiles = { navigateToTab(AppTab.PROFILES) },
                     onNavigateToRules = { navigateToTab(AppTab.RULES) },
+                    onNavigateToDiagnostics = navigateToDiagnostics,
                     onToggleConnection = onConnectClick,
                     onShowMessage = onShowMessage,
                     onCopyDiagnostics = onCopyDiagnostics,
                     onShareDiagnostics = onShareDiagnostics,
+                    initialExpandDiagnostics = expandDiagnosticsInSettings,
+                    onDiagnosticsExpandConsumed = { expandDiagnosticsInSettings = false },
                     notificationsGranted = hasNotificationPermission.value,
                     onRequestNotifications = onRequestNotificationsFromSettings,
                     onOpenAppSettings = onOpenAppSettingsScreen,
@@ -546,10 +583,13 @@ private fun TabContent(
     viewModel: VpnViewModel,
     onNavigateToProfiles: () -> Unit,
     onNavigateToRules: () -> Unit,
+    onNavigateToDiagnostics: () -> Unit,
     onToggleConnection: () -> Unit,
     onShowMessage: (String) -> Unit,
     onCopyDiagnostics: () -> Unit,
     onShareDiagnostics: () -> Unit,
+    initialExpandDiagnostics: Boolean,
+    onDiagnosticsExpandConsumed: () -> Unit,
     notificationsGranted: Boolean,
     onRequestNotifications: () -> Unit,
     onOpenAppSettings: () -> Unit,
@@ -562,10 +602,8 @@ private fun TabContent(
             viewModel = viewModel,
             onNavigateToProfiles = onNavigateToProfiles,
             onNavigateToRules = onNavigateToRules,
+            onNavigateToDiagnostics = onNavigateToDiagnostics,
             onToggleConnection = onToggleConnection,
-            onShowMessage = onShowMessage,
-            onCopyDiagnostics = onCopyDiagnostics,
-            onShareDiagnostics = onShareDiagnostics,
             modifier = modifier
         )
         AppTab.PROFILES -> ProfilesScreen(
@@ -580,6 +618,8 @@ private fun TabContent(
         AppTab.SETTINGS -> SettingsScreen(
             viewModel = viewModel,
             notificationsGranted = notificationsGranted,
+            initialExpandDiagnostics = initialExpandDiagnostics,
+            onDiagnosticsExpandConsumed = onDiagnosticsExpandConsumed,
             onRequestNotifications = onRequestNotifications,
             onOpenAppSettings = onOpenAppSettings,
             onRequestPinQuickTile = onRequestPinQuickTile,

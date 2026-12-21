@@ -155,6 +155,10 @@ fun AppPickerDialog(
                 val userCount = apps.count { !it.isSystemApp }
                 val proxyCount = apps.count { it.currentAction == RoutingRule.ACTION_PROXY }
 
+                val pickerChipColors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                )
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -165,17 +169,20 @@ fun AppPickerDialog(
                     FilterChip(
                         selected = selectedFilter == "USER",
                         onClick = { selectedFilter = "USER" },
-                        label = { Text("Пользовательские ($userCount)", fontSize = 12.sp) }
+                        label = { Text("Пользовательские ($userCount)", fontSize = 12.sp) },
+                        colors = pickerChipColors
                     )
                     FilterChip(
                         selected = selectedFilter == "ALL",
                         onClick = { selectedFilter = "ALL" },
-                        label = { Text("Все (${apps.size})", fontSize = 12.sp) }
+                        label = { Text("Все (${apps.size})", fontSize = 12.sp) },
+                        colors = pickerChipColors
                     )
                     FilterChip(
                         selected = selectedFilter == "PROXY",
                         onClick = { selectedFilter = "PROXY" },
-                        label = { Text("В VPN ($proxyCount)", fontSize = 12.sp) }
+                        label = { Text("В VPN ($proxyCount)", fontSize = 12.sp) },
+                        colors = pickerChipColors
                     )
                 }
 

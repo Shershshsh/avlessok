@@ -83,12 +83,6 @@ class VpnViewModel(
     val routingMode: StateFlow<String> = settings.map { it.routingMode }
         .stateIn(viewModelScope, SharingStarted.Eagerly, "RULE")
 
-    val dnsLeakEnabled: StateFlow<Boolean> = settings.map { it.dnsLeakProtection }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
-
-    val blockIpv6Enabled: StateFlow<Boolean> = settings.map { it.blockIpv6 }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
-
     val autoConnectOnBootEnabled: StateFlow<Boolean> = settings.map { it.autoConnectOnBoot }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
@@ -333,24 +327,6 @@ class VpnViewModel(
         selectProfile(fastestProfile.id)
         viewModelScope.launch {
             _uiEvent.emit(UiEvent.ShowSnackbar("Выбран быстрый сервер: ${fastestProfile.name} ($fastestMs мс)"))
-        }
-    }
-
-    fun toggleDnsLeak(enabled: Boolean) {
-        viewModelScope.launch {
-            if (dnsLeakEnabled.value == enabled) return@launch
-            preferencesRepository.setDnsLeakProtection(enabled)
-            VpnLogger.logAction("Настройки", "Защита от утечки DNS: ${if (enabled) "вкл" else "выкл"}")
-            restartVpnIfActive(immediate = true, reason = "обновление настроек DNS")
-        }
-    }
-
-    fun toggleBlockIpv6(enabled: Boolean) {
-        viewModelScope.launch {
-            if (blockIpv6Enabled.value == enabled) return@launch
-            preferencesRepository.setBlockIpv6(enabled)
-            VpnLogger.logAction("Настройки", "Блокировка IPv6: ${if (enabled) "вкл" else "выкл"}")
-            restartVpnIfActive(immediate = true, reason = "обновление защиты IPv6")
         }
     }
 
@@ -1011,8 +987,8 @@ class VpnViewModel(
             this.action = action
             putExtra(VlessVpnService.EXTRA_PROFILE_ID, profileId)
             putExtra(VlessVpnService.EXTRA_ROUTING_MODE, currentSettings.routingMode)
-            putExtra(VlessVpnService.EXTRA_DNS_LEAK, currentSettings.dnsLeakProtection)
-            putExtra(VlessVpnService.EXTRA_BLOCK_IPV6, currentSettings.blockIpv6)
+            putExtra(VlessVpnService.EXTRA_DNS_LEAK, true)
+            putExtra(VlessVpnService.EXTRA_BLOCK_IPV6, true)
             putExtra(VlessVpnService.EXTRA_MTU, MtuDetector.AUTO_MTU)
         }
 

@@ -236,8 +236,8 @@ class VlessVpnService : VpnService() {
                         val params = LaunchParams(
                             profileId = -1L,
                             routingMode = settings.routingMode,
-                            dnsLeak = settings.dnsLeakProtection,
-                            blockIpv6 = settings.blockIpv6,
+                            dnsLeak = true,
+                            blockIpv6 = true,
                             configuredMtu = MtuDetector.AUTO_MTU
                         )
                         _selectedMode.value = params.routingMode
@@ -254,8 +254,8 @@ class VlessVpnService : VpnService() {
         return LaunchParams(
             profileId = intent?.getLongExtra(EXTRA_PROFILE_ID, -1L) ?: -1L,
             routingMode = intent?.getStringExtra(EXTRA_ROUTING_MODE) ?: "RULE",
-            dnsLeak = intent?.getBooleanExtra(EXTRA_DNS_LEAK, true) ?: true,
-            blockIpv6 = intent?.getBooleanExtra(EXTRA_BLOCK_IPV6, true) ?: true,
+            dnsLeak = true,
+            blockIpv6 = true,
             configuredMtu = intent?.getIntExtra(EXTRA_MTU, MtuDetector.AUTO_MTU) ?: MtuDetector.AUTO_MTU
         )
     }

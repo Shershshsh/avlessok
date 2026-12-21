@@ -405,7 +405,7 @@ class UiAndViewModelRobolectricTest {
 
     @Test
     @Config(sdk = [34], qualifiers = "w411dp-h891dp")
-    fun dashboardScreen_togglesDiagnosticsAndRoutesEmptyProfileTap() {
+    fun dashboardScreen_omitsDuplicateDiagnosticsAndRoutesEmptyProfileTap() {
         var navigatedToProfiles = false
         composeTestRule.setContent {
             MyApplicationTheme {
@@ -416,8 +416,8 @@ class UiAndViewModelRobolectricTest {
             }
         }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("diagnostics_toggle").performClick()
-        composeTestRule.onNodeWithTag("copy_debug_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("diagnostics_toggle").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("copy_debug_button").assertDoesNotExist()
 
         composeTestRule.onNodeWithTag("profile_selector_card").performClick()
         assertTrue(navigatedToProfiles)

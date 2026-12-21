@@ -5,21 +5,26 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Glowing network transmission crescent curve (Indigo) -->
+    <!-- Soft dreamy lilac transmission crescent arc -->
     <path
         android:fillColor="#00000000"
-        android:strokeColor="#7C72FF"
+        android:strokeColor="#9A66EA"
         android:strokeWidth="3.5"
         android:strokeLineCap="round"
         android:pathData="M 36,32 C 42,26 66,26 72,32" />
 
-    <!-- Connection server orb node (Light purple) -->
+    <!-- Sakura pink connection sparkle orb -->
     <path
-        android:fillColor="#9C8BFF"
-        android:pathData="M 54,23 A 4,4 0 1,1 54,22.9 Z" />
+        android:fillColor="#E4569E"
+        android:pathData="M 54,23 A 4.2,4.2 0 1,1 54,22.9 Z" />
 
-    <!-- Bold, polished geometric 'V' representing Vlessok (White) -->
+    <!-- Soft pearl highlight behind the geometric V -->
     <path
-        android:fillColor="#FFFFFF"
+        android:fillColor="#88FFFFFF"
+        android:pathData="M34.5,41 L43.5,41 L54,66.5 L64.5,41 L73.5,41 L58.5,76 L49.5,76 Z" />
+
+    <!-- Bold berry-rose geometric 'V' representing Vlessok -->
+    <path
+        android:fillColor="#C93B80"
         android:pathData="M36,40 L44,40 L54,64 L64,40 L72,40 L58,74 L50,74 Z" />
 </vector>

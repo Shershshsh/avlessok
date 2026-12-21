@@ -24,7 +24,7 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk {
-      abiFilters.addAll(listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64"))
+      abiFilters.addAll(listOf("arm64-v8a", "x86_64"))
     }
   }
 
@@ -195,9 +195,7 @@ tasks.register("downloadSingBox") {
         stampDir.mkdirs()
         val archMap = mapOf(
             "arm64" to "arm64-v8a",
-            "arm" to "armeabi-v7a",
-            "amd64" to "x86_64",
-            "386" to "x86"
+            "amd64" to "x86_64"
         )
 
         for ((singBoxArch, androidAbi) in archMap) {
@@ -296,9 +294,7 @@ tasks.register("downloadXray") {
 
         val abiCandidates = linkedMapOf(
             "arm64-v8a" to listOf("Xray-android-arm64-v8a.zip"),
-            "x86_64" to listOf("Xray-android-amd64.zip", "Xray-android-x86_64.zip"),
-            "armeabi-v7a" to listOf("Xray-android-arm32-v7a.zip", "Xray-android-armeabi-v7a.zip"),
-            "x86" to listOf("Xray-android-386.zip", "Xray-android-x86.zip")
+            "x86_64" to listOf("Xray-android-amd64.zip", "Xray-android-x86_64.zip")
         )
 
         val assetsDir = file("src/main/assets")

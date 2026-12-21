@@ -417,4 +417,23 @@ class ExampleRobolectricTest {
 
         assertNull(LatencyChecker.parsePlainIpResponse("<html>301 Moved</html>"))
     }
+
+    @Test
+    fun `MainActivity launcher intent resolves and launcher icons inflate`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertNotNull(context.getDrawable(R.mipmap.ic_launcher))
+        assertNotNull(context.getDrawable(R.mipmap.ic_launcher_round))
+        assertNotNull(context.getDrawable(R.drawable.ic_launcher_background))
+        assertNotNull(context.getDrawable(R.drawable.ic_launcher_foreground))
+
+        val launchIntent = android.content.Intent(android.content.Intent.ACTION_MAIN).apply {
+            addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+            setPackage(context.packageName)
+        }
+        val resolved = context.packageManager.queryIntentActivities(launchIntent, 0)
+        assertTrue(
+            "Expected MainActivity to be resolvable as LAUNCHER activity",
+            resolved.any { it.activityInfo.name == MainActivity::class.java.name }
+        )
+    }
 }

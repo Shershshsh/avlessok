@@ -160,7 +160,9 @@ fun ImportProfileDialog(
                     }
                 },
                 enabled = !isImporting && inputText.isNotBlank(),
-                modifier = Modifier.testTag("confirm_import_button")
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("confirm_import_button")
             ) {
                 Text(if (isImporting) "Загрузка..." else "Импортировать")
             }
@@ -168,7 +170,8 @@ fun ImportProfileDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
-                enabled = !isImporting
+                enabled = !isImporting,
+                modifier = Modifier.heightIn(min = 48.dp)
             ) {
                 Text("Отмена")
             }
@@ -243,6 +246,10 @@ fun EditProfileDialog(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                val cobaltChipColors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -254,6 +261,7 @@ fun EditProfileDialog(
                             if (type == "quic") type = "tcp"
                         },
                         label = { Text("VLESS", fontSize = 11.sp) },
+                        colors = cobaltChipColors,
                         modifier = Modifier.testTag("edit_protocol_vless")
                     )
                     FilterChip(
@@ -264,6 +272,7 @@ fun EditProfileDialog(
                             security = "tls"
                         },
                         label = { Text("Hysteria 2", fontSize = 11.sp) },
+                        colors = cobaltChipColors,
                         modifier = Modifier.testTag("edit_protocol_hysteria2")
                     )
                 }
@@ -336,12 +345,14 @@ fun EditProfileDialog(
                                 obfsPassword = ""
                             },
                             label = { Text("Нет", fontSize = 11.sp) },
+                            colors = cobaltChipColors,
                             modifier = Modifier.testTag("edit_obfs_none")
                         )
                         FilterChip(
                             selected = obfsType == "salamander",
                             onClick = { obfsType = "salamander" },
                             label = { Text("Salamander", fontSize = 11.sp) },
+                            colors = cobaltChipColors,
                             modifier = Modifier.testTag("edit_obfs_salamander")
                         )
                     }
@@ -423,7 +434,8 @@ fun EditProfileDialog(
                             FilterChip(
                                 selected = selected,
                                 onClick = { type = transportOpt },
-                                label = { Text(transportOpt.uppercase(), fontSize = 11.sp) }
+                                label = { Text(transportOpt.uppercase(), fontSize = 11.sp) },
+                                colors = cobaltChipColors
                             )
                         }
                     }
@@ -442,7 +454,8 @@ fun EditProfileDialog(
                             FilterChip(
                                 selected = security == secOpt,
                                 onClick = { security = secOpt },
-                                label = { Text(secOpt.uppercase(), fontSize = 11.sp) }
+                                label = { Text(secOpt.uppercase(), fontSize = 11.sp) },
+                                colors = cobaltChipColors
                             )
                         }
                     }
@@ -512,7 +525,8 @@ fun EditProfileDialog(
                                 FilterChip(
                                     selected = xhttpMode == modeOpt,
                                     onClick = { xhttpMode = modeOpt },
-                                    label = { Text(modeOpt, fontSize = 11.sp) }
+                                    label = { Text(modeOpt, fontSize = 11.sp) },
+                                    colors = cobaltChipColors
                                 )
                             }
                         }
@@ -651,13 +665,18 @@ fun EditProfileDialog(
                     }
                 },
                 enabled = isValid,
-                modifier = Modifier.testTag("save_profile_edit_button")
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("save_profile_edit_button")
             ) {
                 Text("Сохранить")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
                 Text("Отмена")
             }
         }

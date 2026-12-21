@@ -14,8 +14,6 @@ private val Context.vlessDataStore: DataStore<Preferences> by preferencesDataSto
 
 data class VpnSettings(
     val routingMode: String = "RULE",
-    val dnsLeakProtection: Boolean = true,
-    val blockIpv6: Boolean = true,
     val autoConnectOnBoot: Boolean = false
 )
 
@@ -23,16 +21,12 @@ class VlessPreferencesRepository(private val context: Context) {
 
     private object Keys {
         val ROUTING_MODE = stringPreferencesKey("routing_mode")
-        val DNS_LEAK_PROTECTION = booleanPreferencesKey("dns_leak_protection")
-        val BLOCK_IPV6 = booleanPreferencesKey("block_ipv6")
         val AUTO_CONNECT_ON_BOOT = booleanPreferencesKey("auto_connect_on_boot")
     }
 
     val settingsFlow: Flow<VpnSettings> = context.vlessDataStore.data.map { prefs ->
         VpnSettings(
             routingMode = prefs[Keys.ROUTING_MODE] ?: "RULE",
-            dnsLeakProtection = prefs[Keys.DNS_LEAK_PROTECTION] ?: true,
-            blockIpv6 = prefs[Keys.BLOCK_IPV6] ?: true,
             autoConnectOnBoot = prefs[Keys.AUTO_CONNECT_ON_BOOT] ?: false
         )
     }
@@ -41,18 +35,6 @@ class VlessPreferencesRepository(private val context: Context) {
         val normalized = if (mode.equals("GLOBAL", ignoreCase = true)) "GLOBAL" else "RULE"
         context.vlessDataStore.edit { prefs ->
             prefs[Keys.ROUTING_MODE] = normalized
-        }
-    }
-
-    suspend fun setDnsLeakProtection(enabled: Boolean) {
-        context.vlessDataStore.edit { prefs ->
-            prefs[Keys.DNS_LEAK_PROTECTION] = enabled
-        }
-    }
-
-    suspend fun setBlockIpv6(enabled: Boolean) {
-        context.vlessDataStore.edit { prefs ->
-            prefs[Keys.BLOCK_IPV6] = enabled
         }
     }
 

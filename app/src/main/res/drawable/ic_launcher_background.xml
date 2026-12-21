@@ -4,7 +4,16 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
+    <!-- Soft strawberry-milk blush pink base -->
     <path
-        android:fillColor="#1A1A2E"
+        android:fillColor="#FFFFDCEB"
         android:pathData="M0,0h108v108h-108z" />
+    <!-- Dreamy pastel lilac diagonal wave -->
+    <path
+        android:fillColor="#FFE5D4FF"
+        android:pathData="M0,66 C34,54 74,48 108,34 L108,108 L0,108 Z" />
+    <!-- Subtle sakura highlight glow -->
+    <path
+        android:fillColor="#66FFFFFF"
+        android:pathData="M0,0 L76,0 C58,28 32,42 0,48 Z" />
 </vector>

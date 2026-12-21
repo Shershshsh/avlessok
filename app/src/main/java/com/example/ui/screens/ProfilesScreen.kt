@@ -67,6 +67,7 @@ fun ProfilesScreen(
                 },
                 icon = { Icon(Icons.Default.Add, contentDescription = "Импортировать профиль или подписку") },
                 text = { Text("Добавить ключ") },
+                shape = RoundedCornerShape(20.dp),
                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.testTag("import_profile_fab")
@@ -81,29 +82,37 @@ fun ProfilesScreen(
                 .padding(innerPadding)
                 .padding(16.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "ПРОФИЛИ ПОДКЛЮЧЕНИЯ",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.primary,
-                    letterSpacing = 1.sp,
-                    modifier = Modifier.weight(1f)
-                )
+            Text(
+                text = "ПРОФИЛИ ПОДКЛЮЧЕНИЯ",
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.primary,
+                letterSpacing = 1.sp
+            )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "Поддерживаются VLESS, Hysteria 2 и подписки. Выбор сервера при активном VPN переключает туннель автоматически.",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp, bottom = 10.dp)
+            )
+
+            if (allSubscriptions.isNotEmpty() || allProfiles.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     if (allSubscriptions.isNotEmpty()) {
                         val isAnySubRefreshing = refreshingSubscriptionIds.isNotEmpty()
                         OutlinedButton(
                             onClick = { viewModel.refreshAllSubscriptions() },
                             enabled = !isAnySubRefreshing,
                             shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier
+                                .weight(1f)
                                 .heightIn(min = 48.dp)
                                 .testTag("refresh_all_subscriptions_button")
                         ) {
@@ -119,8 +128,13 @@ fun ProfilesScreen(
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(text = "Подписки", fontSize = 12.sp)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Подписки",
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
 
@@ -129,8 +143,9 @@ fun ProfilesScreen(
                             onClick = { viewModel.pingAllProfiles() },
                             enabled = !isPingingAll,
                             shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier
+                                .weight(1f)
                                 .heightIn(min = 48.dp)
                                 .testTag("ping_all_profiles_button")
                         ) {
@@ -149,19 +164,14 @@ fun ProfilesScreen(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = if (isPingingAll) "Проверка..." else "Пинг всех",
-                                fontSize = 12.sp
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                 }
             }
-
-            Text(
-                text = "Поддерживаются VLESS, Hysteria 2 и подписки. Выбор сервера при активном VPN переключает туннель автоматически.",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp, bottom = 10.dp)
-            )
 
             val hasReachablePing = remember(profileLatencies) {
                 profileLatencies.values.any { it != null }
@@ -386,13 +396,18 @@ fun ProfilesScreen(
                             containerColor = MaterialTheme.colorScheme.error,
                             contentColor = MaterialTheme.colorScheme.onError
                         ),
-                        modifier = Modifier.testTag("confirm_delete_profile_button")
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("confirm_delete_profile_button")
                     ) {
                         Text("Удалить")
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { deletingProfile = null }) {
+                    TextButton(
+                        onClick = { deletingProfile = null },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
                         Text("Отмена")
                     }
                 }
@@ -418,13 +433,18 @@ fun ProfilesScreen(
                             containerColor = MaterialTheme.colorScheme.error,
                             contentColor = MaterialTheme.colorScheme.onError
                         ),
-                        modifier = Modifier.testTag("confirm_delete_sub_button")
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("confirm_delete_sub_button")
                     ) {
                         Text("Удалить")
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { deletingSubscription = null }) {
+                    TextButton(
+                        onClick = { deletingSubscription = null },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
                         Text("Отмена")
                     }
                 }
@@ -602,7 +622,7 @@ fun ProfileItemCard(
     var menuExpanded by remember { mutableStateOf(false) }
     val borderColor = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.16f)
     val cardBg = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surface
-    val badgeTint = if (profile.isHysteria2) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary
+    val badgeTint = if (profile.isHysteria2) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
 
     Card(
         modifier = Modifier
@@ -713,9 +733,7 @@ fun ProfileItemCard(
             Box {
                 IconButton(
                     onClick = { menuExpanded = true },
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("profile_menu_${profile.id}")
+                    modifier = Modifier.testTag("profile_menu_${profile.id}")
                 ) {
                     Icon(
                         imageVector = Icons.Default.MoreVert,
