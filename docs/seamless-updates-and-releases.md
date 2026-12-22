@@ -20,7 +20,7 @@
 - **Важно про GitHub Sync:** AI Studio при синхронизации с GitHub не отправляет файл `debug.keystore.base64` в репозиторий. Поэтому для GitHub Actions этот ключ один раз сохраняется в **GitHub → Settings → Secrets and variables → Actions → `DEBUG_KEYSTORE_BASE64`** (скопировать содержимое `debug.keystore.base64` целиком).
 - При наличии `DEBUG_KEYSTORE_BASE64` в GitHub Secrets все APK из AI Studio и все APK из GitHub Releases подписываются **одним и тем же сертификатом** и гарантированно ставятся поверх друг друга.
 - **Правило:** `debug.keystore.base64` и блок `signingConfigs` в `app/build.gradle.kts` **запрещено** удалять или изменять.
-- Workflow `.github/workflows/release.yml` перед публикацией проверяет `applicationId == "com.vlessok.app"` и сверяет SHA-256 отпечаток сертификата собранного APK (`keytool -printcert -jarfile`) с ожидаемым keystore.
+- Workflow `.github/workflows/release.yml` перед публикацией проверяет `applicationId == "com.vlessok.app"` и сверяет SHA-256 отпечаток сертификата собранного APK (`apksigner verify --print-certs`) с ожидаемым keystore.
 
 ---
 
@@ -83,11 +83,7 @@
    ```bash
    ./gradlew :app:testDebugUnitTest
    ```
-5. Закоммитить изменения и запушить тег формата `vX.Y.Z`:
-   ```bash
-   git tag -a v1.3.1 -m "Release v1.3.1"
-   git push origin main --tags
-   ```
+5. Отправить изменения в `main` (через GitHub Sync в AI Studio или `git push origin main`). Workflow `.github/workflows/release.yml` автоматически сравнит `v<versionName>` с существующими тегами в репозитории: если такого тега ещё нет, сразу соберёт и опубликует релиз; если тег уже существует, завершится за ~3 секунды без лишней сборки. (Также доступны ручной запуск `workflow_dispatch` и пуш тега `v*`.)
 6. GitHub Actions (`.github/workflows/release.yml`) автоматически:
    - проверит `applicationId` и наличие `debug.keystore.base64`;
    - инжектирует `GITHUB_REPO` и `APPMETRICA_API_KEY`;

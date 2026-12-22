@@ -2,12 +2,15 @@ name: Build & Release APK
 
 on:
   push:
+    branches:
+      - main
+      - master
     tags:
       - 'v*'
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Тег релиза (например v1.2.1; пусто = взять versionName из app/build.gradle.kts)'
+        description: 'Тег релиза (например v1.3.1; пусто = взять versionName из app/build.gradle.kts)'
         required: false
         default: ''
       prerelease:
@@ -19,6 +22,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-and-release:
     name: Build & Publish APK
@@ -28,13 +35,54 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
+      - name: Extract version & check whether release should run
+        id: meta
+        shell: bash
+        run: |
+          APP_ID=$(grep -E 'applicationId\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          VERSION_CODE=$(grep -E 'versionCode\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*=\s*([0-9]+).*/\1/')
+          if [ "$APP_ID" != "com.vlessok.app" ]; then
+            echo "::error::Invariant violation: applicationId must remain com.vlessok.app (found '$APP_ID'). Changing it breaks seamless updates!"
+            exit 1
+          fi
+          if [ -z "$VERSION_CODE" ] || [ "$VERSION_CODE" -lt 1 ]; then
+            echo "::error::Invalid versionCode: '$VERSION_CODE'"
+            exit 1
+          fi
+
+          SHOULD_RELEASE="true"
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag_name }}" ]; then
+            TAG="${{ inputs.tag_name }}"
+          else
+            TAG="v${VERSION_NAME}"
+            if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_type }}" = "branch" ]; then
+              if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+                SHOULD_RELEASE="false"
+                echo "Release tag ${TAG} already exists on origin — skipping auto-release. Bump versionName & versionCode in app/build.gradle.kts to publish a new release."
+              else
+                echo "New version detected (${TAG}, build ${VERSION_CODE}) — will automatically build and publish GitHub Release."
+              fi
+            fi
+          fi
+
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved appId=${APP_ID}, version=${VERSION_NAME} (code ${VERSION_CODE}), tag=${TAG}, should_release=${SHOULD_RELEASE}"
+
       - name: Set up JDK 21
+        if: steps.meta.outputs.should_release == 'true'
         uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
 
       - name: Configure Android SDK & accept licenses
+        if: steps.meta.outputs.should_release == 'true'
         shell: bash
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -55,39 +103,14 @@ jobs:
           fi
 
       - name: Setup Gradle 9.3.1
+        if: steps.meta.outputs.should_release == 'true'
         uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: '9.3.1'
 
-      - name: Extract version & release tag
-        id: meta
-        shell: bash
-        run: |
-          APP_ID=$(grep -E 'applicationId\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
-          VERSION_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
-          VERSION_CODE=$(grep -E 'versionCode\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*=\s*([0-9]+).*/\1/')
-          if [ "$APP_ID" != "com.vlessok.app" ]; then
-            echo "::error::Invariant violation: applicationId must remain com.vlessok.app (found '$APP_ID'). Changing it breaks seamless updates!"
-            exit 1
-          fi
-          if [ -z "$VERSION_CODE" ] || [ "$VERSION_CODE" -lt 1 ]; then
-            echo "::error::Invalid versionCode: '$VERSION_CODE'"
-            exit 1
-          fi
-          if [ "${{ github.event_name }}" = "push" ]; then
-            TAG="${GITHUB_REF_NAME}"
-          elif [ -n "${{ inputs.tag_name }}" ]; then
-            TAG="${{ inputs.tag_name }}"
-          else
-            TAG="v${VERSION_NAME}"
-          fi
-          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
-          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "Resolved appId=${APP_ID}, version=${VERSION_NAME} (code ${VERSION_CODE}), tag=${TAG}"
-
       - name: Prepare signing keystores & environment
         id: signing
+        if: steps.meta.outputs.should_release == 'true'
         shell: bash
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
@@ -128,11 +151,12 @@ jobs:
           fi
 
       - name: Run unit & Robolectric tests
+        if: steps.meta.outputs.should_release == 'true'
         shell: bash
         run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
 
       - name: Build signed Release APK (R8)
-        if: steps.signing.outputs.mode == 'release'
+        if: steps.meta.outputs.should_release == 'true' && steps.signing.outputs.mode == 'release'
         shell: bash
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
@@ -141,12 +165,13 @@ jobs:
         run: gradle :app:assembleRelease --no-daemon --stacktrace
 
       - name: Build signed Universal APK
-        if: steps.signing.outputs.mode != 'release'
+        if: steps.meta.outputs.should_release == 'true' && steps.signing.outputs.mode != 'release'
         shell: bash
         run: gradle :app:assembleDebug --no-daemon --stacktrace
 
       - name: Verify APK signing consistency & package release assets
         id: package
+        if: steps.meta.outputs.should_release == 'true'
         shell: bash
         run: |
           mkdir -p dist
@@ -170,12 +195,18 @@ jobs:
             EXPECTED_ALIAS="androiddebugkey"
           fi
 
-          # Verify APK signing certificate SHA-256 matches the expected permanent keystore
-          EXPECTED_SHA256=$(keytool -list -v -keystore "$EXPECTED_KEYSTORE" -storepass "$EXPECTED_PASS" -alias "$EXPECTED_ALIAS" | awk -F'SHA256: ' '/SHA256:/{print $2; exit}' | tr -d '[:space:]')
-          ACTUAL_SHA256=$(keytool -printcert -jarfile "$SRC_APK" | awk -F'SHA256: ' '/SHA256:/{print $2; exit}' | tr -d '[:space:]')
+          # Verify APK signing certificate SHA-256 matches the expected permanent keystore (APK Signature Scheme v2/v3 via apksigner)
+          EXPECTED_SHA256=$(keytool -list -v -keystore "$EXPECTED_KEYSTORE" -storepass "$EXPECTED_PASS" -alias "$EXPECTED_ALIAS" | awk -F'SHA256: ' '/SHA256:/{print $2; exit}' | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')
+          APKSIGNER=$(find "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}/build-tools" \( -type f -o -type l \) -name apksigner 2>/dev/null | sort -V | tail -n1 || true)
+          [ -n "$APKSIGNER" ] || APKSIGNER=$(command -v apksigner 2>/dev/null || true)
+          if [ -n "$APKSIGNER" ]; then
+            ACTUAL_SHA256=$("$APKSIGNER" verify --print-certs "$SRC_APK" | awk -F'SHA-256 digest: ' '/SHA-256 digest:/{print $2; exit}' | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')
+          else
+            ACTUAL_SHA256=$(keytool -printcert -jarfile "$SRC_APK" | awk -F'SHA256: ' '/SHA256:/{print $2; exit}' | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')
+          fi
           echo "Expected cert SHA-256: ${EXPECTED_SHA256}"
           echo "Actual APK cert SHA-256: ${ACTUAL_SHA256}"
-          if [ -z "$EXPECTED_SHA256" ] || [ "$EXPECTED_SHA256" != "$ACTUAL_SHA256" ]; then
+          if [ -z "$EXPECTED_SHA256" ] || [ -z "$ACTUAL_SHA256" ] || [ "$EXPECTED_SHA256" != "$ACTUAL_SHA256" ]; then
             echo "::error::APK signing certificate mismatch! Refusing to publish an APK that would break in-place upgrades."
             exit 1
           fi
@@ -205,6 +236,7 @@ jobs:
           echo "apk_path=dist/${OUT_APK}" >> "$GITHUB_OUTPUT"
 
       - name: Upload APK build artifact
+        if: steps.meta.outputs.should_release == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: vlessok-${{ steps.meta.outputs.version_name }}-apk
@@ -214,6 +246,7 @@ jobs:
           retention-days: 30
 
       - name: Publish GitHub Release
+        if: steps.meta.outputs.should_release == 'true'
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.meta.outputs.tag }}

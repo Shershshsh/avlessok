@@ -115,4 +115,4 @@
 3. Обновить `docs/changelog.md`.
 4. Проверить, что `debug.keystore.base64` не изменён и `applicationId` остался `com.vlessok.app`.
 5. Прогнать `./gradlew :app:testDebugUnitTest` — все тесты должны пройти (100% pass).
-6. Создать и запушить тег `git tag vX.Y.Z && git push origin vX.Y.Z` — workflow `.github/workflows/release.yml` проверит подпись APK, соберёт релиз и опубликует APK + `SHA256SUMS.txt` в GitHub Releases (после чего клиенты автоматически увидят обновление).
+6. Отправить изменения в ветку `main` — workflow `.github/workflows/release.yml` сам обнаружит новую версию `vX.Y.Z` (если такого тега ещё нет), проверит подпись APK, соберёт релиз и опубликует APK + `SHA256SUMS.txt` в GitHub Releases (после чего клиенты автоматически увидят обновление).
