@@ -9,11 +9,11 @@ object SingBoxConfigGenerator {
 
     /**
      * Generates a compliant sing-box 1.13+ JSON configuration based on the selected profile,
-     * routing mode ("GLOBAL" or "RULE"), custom routing rules, and DNS/IPv6 leak protections.
+     * routing mode ("GLOBAL" or "RULE" Per-App), and DNS/IPv6 leak protections.
      *
-     * Note: Per-app rules (TYPE_PROCESS) are enforced at the Android OS level inside
-     * VlessVpnService.establishTun() via VpnService.Builder.addAllowedApplication / addDisallowedApplication,
-     * because sing-box receives packets from hevtunnel through a local mixed inbound.
+     * Per-app allowlisting (TYPE_PROCESS + ACTION_PROXY) is enforced at the Android OS level inside
+     * VlessVpnService.establishTun() via VpnService.Builder.addAllowedApplication(). Inside TUN,
+     * all allowed app traffic is routed through `proxy` with encrypted remote DoH DNS.
      */
     fun generate(
         profile: VlessProfile,
@@ -37,9 +37,7 @@ object SingBoxConfigGenerator {
         val isGlobal = routingMode.equals("GLOBAL", ignoreCase = true)
         val proxyAppRules = rules.filter { it.action == RoutingRule.ACTION_PROXY && it.type == RoutingRule.TYPE_PROCESS }
         val isPerAppProxy = effectivePerAppProxy ?: (!isGlobal && proxyAppRules.isNotEmpty())
-        val nonProcessRules = RoutingRule.sortByPrecedence(
-            rules.filter { it.type != RoutingRule.TYPE_PROCESS }
-        )
+        val routeThroughProxy = isGlobal || isPerAppProxy
 
         // 2. DNS Config
         val dns = JSONObject()
@@ -67,7 +65,7 @@ object SingBoxConfigGenerator {
         }
         dnsServers.put(remoteDns)
 
-        // Direct local DNS: prefer device's working underlying network DNS (avoids ISP UDP/53 blocks on 8.8.8.8)
+        // Direct local DNS: prefer device's working underlying network DNS
         val effectiveLocalDns = localDnsIp.trim().ifEmpty { "8.8.8.8" }
         val directDns = JSONObject().apply {
             put("type", "udp")
@@ -78,51 +76,16 @@ object SingBoxConfigGenerator {
 
         dns.put("servers", dnsServers)
 
-        // Honor dnsLeakProtection:
-        // - If dnsLeakProtection is enabled:
-        //   - GLOBAL or Per-App Whitelist -> default DNS is remote-dns
-        //   - RULE (domain split) -> default is local-dns, while PROXY domains/geosites use remote-dns
-        // - If dnsLeakProtection is disabled -> local-dns is used unless explicitly overridden
-        val defaultDnsTag = if (dnsLeakProtection && (isGlobal || isPerAppProxy)) "remote-dns" else "local-dns"
+        val defaultDnsTag = if (dnsLeakProtection && routeThroughProxy) "remote-dns" else "local-dns"
         dns.put("final", defaultDnsTag)
 
-        val dnsRules = JSONArray()
         if (hasPredefinedServerHost) {
-            dnsRules.put(JSONObject().apply {
-                put("domain", JSONArray().put(profile.server))
-                put("server", "hosts-dns")
-            })
-        }
-        if (dnsLeakProtection && !isGlobal && !isPerAppProxy) {
-            val proxiedDomains = nonProcessRules
-                .filter {
-                    it.action == RoutingRule.ACTION_PROXY &&
-                        it.type == RoutingRule.TYPE_DOMAIN &&
-                        !RoutingRule.isIpOrCidr(it.value)
+            val dnsRules = JSONArray().put(
+                JSONObject().apply {
+                    put("domain", JSONArray().put(profile.server))
+                    put("server", "hosts-dns")
                 }
-                .map { it.value }
-                .distinct()
-            if (proxiedDomains.isNotEmpty()) {
-                val pRule = JSONObject().apply {
-                    put("domain_suffix", JSONArray(proxiedDomains))
-                    put("server", "remote-dns")
-                }
-                dnsRules.put(pRule)
-            }
-
-            val proxiedGeosites = nonProcessRules
-                .filter { it.action == RoutingRule.ACTION_PROXY && it.type == RoutingRule.TYPE_GEOSITE }
-                .map { "geosite-${it.value}" }
-                .distinct()
-            if (proxiedGeosites.isNotEmpty()) {
-                val gsRule = JSONObject().apply {
-                    put("rule_set", JSONArray(proxiedGeosites))
-                    put("server", "remote-dns")
-                }
-                dnsRules.put(gsRule)
-            }
-        }
-        if (dnsRules.length() > 0) {
+            )
             dns.put("rules", dnsRules)
         }
 
@@ -139,7 +102,7 @@ object SingBoxConfigGenerator {
         }
         inbounds.put(mixedInbound)
 
-        // Dedicated probe inbound for in-app tunnel latency & exit-IP checks regardless of RULE mode
+        // Dedicated probe inbound for in-app tunnel latency & exit-IP checks regardless of mode
         val probeInbound = JSONObject().apply {
             put("type", "socks")
             put("tag", "probe-in")
@@ -171,26 +134,11 @@ object SingBoxConfigGenerator {
         })
         root.put("outbounds", outbounds)
 
-        // 5. Routing Config
+        // 5. Routing Config (pure GLOBAL / Per-App)
         val route = JSONObject()
         val routeRules = JSONArray()
-        val ruleSets = JSONArray()
-        val addedRuleSets = mutableSetOf<String>()
 
-        fun addRuleSet(tag: String, url: String) {
-            if (addedRuleSets.add(tag)) {
-                ruleSets.put(JSONObject().apply {
-                    put("tag", tag)
-                    put("type", "remote")
-                    put("format", "binary")
-                    put("url", url)
-                    put("download_detour", "proxy")
-                })
-            }
-        }
-
-        // Route in-app diagnostic probes (exit-IP & tunnel latency) FIRST — BEFORE any IP/private rules,
-        // so probe domains never trigger local-dns resolution (which may be blocked/throttled by ISP).
+        // Route in-app diagnostic probes FIRST
         routeRules.put(JSONObject().apply {
             put("inbound", JSONArray().put("probe-in"))
             put("outbound", "proxy")
@@ -205,8 +153,7 @@ object SingBoxConfigGenerator {
             put("action", "hijack-dns")
         })
 
-        // Explicitly reject IPv6 traffic immediately (TCP RST / ICMP reject) when IPv6 leak guard is active
-        // so dual-stack apps like Telegram fall back to IPv4 in <1ms instead of hanging on blackhole timeouts.
+        // Explicitly reject IPv6 traffic immediately when IPv6 leak guard is active
         if (blockIpv6) {
             routeRules.put(JSONObject().apply {
                 put("ip_version", 6)
@@ -214,7 +161,7 @@ object SingBoxConfigGenerator {
             })
         }
 
-        // Prevent server routing loops at core level (by resolved IP or domain fallback)
+        // Prevent server routing loops at core level
         val isServerIp = serverIp.isNotEmpty()
         if (isServerIp) {
             routeRules.put(JSONObject().apply {
@@ -234,58 +181,8 @@ object SingBoxConfigGenerator {
             put("outbound", "direct")
         })
 
-        if (!isGlobal) {
-            // Apply custom domain/geosite/geoip split-tunneling rules
-            for (rule in nonProcessRules) {
-                val cleanValue = rule.value.trim()
-                if (cleanValue.isEmpty()) continue
-                val targetOutbound = when (rule.action) {
-                    RoutingRule.ACTION_PROXY -> "proxy"
-                    RoutingRule.ACTION_DIRECT -> "direct"
-                    else -> "block"
-                }
-
-                val sbRule = JSONObject().apply {
-                    put("outbound", targetOutbound)
-                }
-
-                when (rule.type) {
-                    RoutingRule.TYPE_DOMAIN -> {
-                        if (RoutingRule.isIpOrCidr(cleanValue)) {
-                            sbRule.put("ip_cidr", JSONArray().put(RoutingRule.toCidr(cleanValue)))
-                        } else {
-                            // Use domain_suffix so root domain + subdomains match automatically
-                            sbRule.put("domain_suffix", JSONArray().put(cleanValue))
-                        }
-                        routeRules.put(sbRule)
-                    }
-                    RoutingRule.TYPE_GEOSITE -> {
-                        val rsTag = "geosite-$cleanValue"
-                        addRuleSet(
-                            rsTag,
-                            "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-$cleanValue.srs"
-                        )
-                        sbRule.put("rule_set", JSONArray().put(rsTag))
-                        routeRules.put(sbRule)
-                    }
-                    RoutingRule.TYPE_GEOIP -> {
-                        val rsTag = "geoip-$cleanValue"
-                        addRuleSet(
-                            rsTag,
-                            "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-$cleanValue.srs"
-                        )
-                        sbRule.put("rule_set", JSONArray().put(rsTag))
-                        routeRules.put(sbRule)
-                    }
-                }
-            }
-        }
-
-        if (ruleSets.length() > 0) {
-            route.put("rule_set", ruleSets)
-        }
         route.put("rules", routeRules)
-        route.put("final", if (isGlobal || isPerAppProxy) "proxy" else "direct")
+        route.put("final", if (routeThroughProxy) "proxy" else "direct")
         route.put("default_domain_resolver", "local-dns")
         root.put("route", route)
 

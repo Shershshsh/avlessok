@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -8,9 +10,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -33,6 +37,7 @@ fun DashboardScreen(
     onNavigateToRules: (() -> Unit)? = null,
     onNavigateToDiagnostics: (() -> Unit)? = null,
     onToggleConnection: (() -> Unit)? = null,
+    onOpenUpdateUrl: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -54,11 +59,15 @@ fun DashboardScreen(
     val exitIpInfo by viewModel.exitIpInfo.collectAsStateWithLifecycle()
     val isCheckingIp by viewModel.isCheckingIp.collectAsStateWithLifecycle()
     val tunnelHealthWarning by viewModel.tunnelHealthWarning.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val dismissedUpdateTag by viewModel.dismissedUpdateTag.collectAsStateWithLifecycle()
 
     var isDropdownExpanded by remember { mutableStateOf(false) }
 
     val proxyRulesCount = remember(routingRules) {
-        routingRules.count { it.action == RoutingRule.ACTION_PROXY }
+        routingRules.count {
+            it.type == RoutingRule.TYPE_PROCESS && it.action == RoutingRule.ACTION_PROXY
+        }
     }
 
     Column(
@@ -76,6 +85,87 @@ fun DashboardScreen(
                     onReconnect = { viewModel.reconnectVpn() },
                     onOpenDiagnostics = { onNavigateToDiagnostics?.invoke() }
                 )
+            }
+        }
+
+        // 1b. Dismissible GitHub Release Update Banner
+        val availableUpdate = (updateState as? VpnViewModel.UpdateUiState.Available)?.release
+        AnimatedVisibility(
+            visible = availableUpdate != null && dismissedUpdateTag != availableUpdate.tagName
+        ) {
+            if (availableUpdate != null) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_update_banner"),
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SystemUpdate,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Обновление ${availableUpdate.tagName}",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Ставится поверх, все данные сохранятся",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                viewModel.recordUpdateDownloadOpened(availableUpdate)
+                                if (onOpenUpdateUrl != null) {
+                                    onOpenUpdateUrl(availableUpdate.downloadUrl)
+                                } else {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(availableUpdate.downloadUrl))
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                    }
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("dashboard_download_update_button")
+                        ) {
+                            Text("Скачать", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        IconButton(
+                            onClick = { viewModel.dismissUpdateBanner(availableUpdate.tagName) },
+                            modifier = Modifier.testTag("dismiss_update_banner_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Скрыть баннер обновления",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -122,7 +212,7 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "В режиме «По правилам» не выбраны сервисы — трафик идёт напрямую.",
+                        text = "Не выбраны приложения — трафик идёт напрямую.",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier
@@ -135,7 +225,7 @@ fun DashboardScreen(
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             modifier = Modifier.heightIn(min = 48.dp)
                         ) {
-                            Text("Правила", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            Text("Выбрать", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     } else {
                         TextButton(

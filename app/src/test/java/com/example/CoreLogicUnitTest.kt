@@ -254,53 +254,49 @@ class CoreLogicUnitTest {
     }
 
     @Test
-    fun rulePresetEngine_routesServicePresetsByDomainAndKeepsBrowsersPerApp() {
+    fun rulePresetEngine_resolvesInstalledPackagesOnlyAndSupportsGemini() {
         val installed = setOf(
             "com.discord",
             "com.google.android.apps.bard",
             "com.openai.chatgpt"
         )
-        // Domain service presets must NOT emit TYPE_PROCESS rules so Android VpnService
-        // stays in domain-routing mode and does not lock browsers/companions out of TUN.
+
+        // All presets are strictly Per-App (TYPE_PROCESS + ACTION_PROXY) and resolve installed apps
         val discordRules = com.example.data.RulePresetEngine.resolveRules(
             com.example.data.RulePreset.DISCORD,
             installedPackageNames = installed
         )
-        assertTrue(discordRules.none { it.type == RoutingRule.TYPE_PROCESS })
-        assertTrue(discordRules.any { it.type == RoutingRule.TYPE_DOMAIN && it.value == "discord.com" })
+        assertEquals(listOf("com.discord"), discordRules.map { it.value })
+        assertTrue(discordRules.all { it.type == RoutingRule.TYPE_PROCESS && it.action == RoutingRule.ACTION_PROXY })
 
+        // Gemini preset must include the Gemini app (com.google.android.apps.bard) when installed
         val geminiRules = com.example.data.RulePresetEngine.resolveRules(
             com.example.data.RulePreset.GEMINI_GOOGLE,
             installedPackageNames = installed
         )
-        assertTrue(geminiRules.none { it.type == RoutingRule.TYPE_PROCESS })
-        assertTrue(geminiRules.any { it.type == RoutingRule.TYPE_DOMAIN && it.value == "gemini.google.com" })
-        assertTrue(geminiRules.any { it.type == RoutingRule.TYPE_DOMAIN && it.value == "robinfrontend-pa.googleapis.com" })
-        assertTrue(geminiRules.any { it.type == RoutingRule.TYPE_DOMAIN && it.value == "generativelanguage.googleapis.com" })
-        assertTrue(geminiRules.any { it.type == RoutingRule.TYPE_DOMAIN && it.value == "alkalimakersuite-pa.clients6.google.com" })
-        assertTrue(geminiRules.any { it.type == RoutingRule.TYPE_DOMAIN && it.value == "aistudio.google.com" })
-        assertTrue(geminiRules.any { it.type == RoutingRule.TYPE_DOMAIN && it.value == "play.googleapis.com" })
+        assertEquals(listOf("com.google.android.apps.bard"), geminiRules.map { it.value })
+        assertTrue(geminiRules.all { it.type == RoutingRule.TYPE_PROCESS && it.action == RoutingRule.ACTION_PROXY })
 
+        // AI_SERVICES resolves ChatGPT without stealing Gemini
         val aiRules = com.example.data.RulePresetEngine.resolveRules(
             com.example.data.RulePreset.AI_SERVICES,
             installedPackageNames = installed
         )
-        assertTrue(aiRules.none { it.type == RoutingRule.TYPE_PROCESS })
-        assertTrue(aiRules.any { it.type == RoutingRule.TYPE_DOMAIN && it.value == "chatgpt.com" })
-        assertTrue(aiRules.none { it.value == "gemini.google.com" })
+        assertEquals(listOf("com.openai.chatgpt"), aiRules.map { it.value })
 
         val storedGemini = geminiRules.map {
             RoutingRule(type = it.type, value = it.value, action = it.action)
         }
         assertTrue(com.example.data.RulePresetEngine.isActive(com.example.data.RulePreset.GEMINI_GOOGLE, storedGemini))
         assertFalse(com.example.data.RulePresetEngine.isActive(com.example.data.RulePreset.AI_SERVICES, storedGemini))
+        assertTrue(com.example.data.RulePresetEngine.matchesPresetRule(com.example.data.RulePreset.GEMINI_GOOGLE, storedGemini.first()))
 
-        // App-only preset (BROWSERS) still resolves TYPE_PROCESS and falls back to Chrome when nothing detected
+        // When no preset apps are installed on device, resolveRules returns an empty list (no phantom entries)
         val browsersNoApps = com.example.data.RulePresetEngine.resolveRules(
             com.example.data.RulePreset.BROWSERS,
             installedPackageNames = emptySet()
         )
-        assertEquals(listOf("com.android.chrome"), browsersNoApps.map { it.value })
+        assertTrue(browsersNoApps.isEmpty())
     }
 
     @Test
@@ -477,5 +473,74 @@ class CoreLogicUnitTest {
             com.example.config.SingBoxConfigGenerator.formatSingBoxServerPorts("20000-30000,40000")
         )
         assertTrue(com.example.config.SingBoxConfigGenerator.formatSingBoxServerPorts("bad-port").isEmpty())
+    }
+
+    @Test
+    fun appTelemetry_validatesKeysFiltersNoiseAndRedactsSecretsAndIps() {
+        val Telemetry = com.example.telemetry.AppTelemetry
+
+        assertFalse(Telemetry.isValidApiKey(""))
+        assertFalse(Telemetry.isValidApiKey("short"))
+        assertFalse(Telemetry.isValidApiKey("PLACEHOLDER"))
+        assertFalse(Telemetry.isValidApiKey("YOUR_APPMETRICA_API_KEY_HERE"))
+        assertFalse(Telemetry.isValidApiKey("APPMETRICA_API_KEY_DEFAULT_VALUE"))
+        assertTrue(Telemetry.isValidApiKey("12345678-abcd-ef01-2345-6789abcdef01"))
+
+        // Noise filtering: drop repetitive core connection traffic, keep errors/warnings/startup/actions
+        assertFalse(Telemetry.shouldForwardLogLine("12:00:01 [Core] INFO inbound/mixed[mixed-in]: accepted tcp:1.2.3.4:443"))
+        assertFalse(Telemetry.shouldForwardLogLine("12:00:01 [Core] [Info] proxy/socks: accepted udp:8.8.4.4:53"))
+        assertTrue(Telemetry.shouldForwardLogLine("12:00:01 [Core] ERROR transport/internet/reality: REALITY: invalid handshake"))
+        assertTrue(Telemetry.shouldForwardLogLine("12:00:01 [Core] sing-box started (0.04s)"))
+        assertTrue(Telemetry.shouldForwardLogLine("12:00:01 [VPN] Подключено успешно"))
+        assertTrue(Telemetry.shouldForwardLogLine("12:00:01 [Действие] Переключение режима -> RULE"))
+        assertFalse(Telemetry.shouldForwardLogLine("   "))
+
+        // Secret + IP sanitization preserves safe loopback/TUN/public DNS while redacting private/server IPs & keys
+        val sensitive = "IP сервера vpn.secret.org -> 185.22.11.10 | Внешний IP: 203.0.113.77 | Локальный DNS: 192.168.1.1 | " +
+            "SOCKS 127.0.0.1 TUN 172.19.0.1 DoH 1.1.1.1 | " +
+            "vless://a5b4c3d2-1111-2222-3333-44445555ab89@185.22.11.10:443?pbk=tjB9secretPublicKeyValue5qE0&sid=deadbeef"
+        val sanitized = Telemetry.sanitizeTelemetryText(sensitive)
+        assertFalse("Server host must be stripped", sanitized.contains("vpn.secret.org"))
+        assertFalse("Server IP must be stripped", sanitized.contains("185.22.11.10"))
+        assertFalse("Exit IP must be stripped", sanitized.contains("203.0.113.77"))
+        assertFalse("Local DNS IP must be stripped", sanitized.contains("192.168.1.1"))
+        assertFalse("UUID must be masked", sanitized.contains("a5b4c3d2-1111-2222-3333-44445555ab89"))
+        assertFalse("PBK must be masked", sanitized.contains("tjB9secretPublicKeyValue5qE0"))
+        assertTrue("Loopback IP should remain readable", sanitized.contains("127.0.0.1"))
+        assertTrue("TUN IP should remain readable", sanitized.contains("172.19.0.1"))
+        assertTrue("Public DoH IP should remain readable", sanitized.contains("1.1.1.1"))
+    }
+
+    @Test
+    fun appUpdateChecker_validatesRepoSlugAndComparesSemVer() {
+        val Updater = com.example.network.AppUpdateChecker
+
+        // Repo slug validation
+        assertFalse(Updater.isValidRepoSlug(""))
+        assertFalse(Updater.isValidRepoSlug(null))
+        assertFalse(Updater.isValidRepoSlug("GITHUB_REPO_DEFAULT_VALUE"))
+        assertFalse(Updater.isValidRepoSlug("YOUR_OWNER/YOUR_REPO"))
+        assertFalse(Updater.isValidRepoSlug("owner/placeholder"))
+        assertFalse(Updater.isValidRepoSlug("just-one-part"))
+        assertFalse(Updater.isValidRepoSlug("owner/repo/extra"))
+        assertFalse(Updater.isValidRepoSlug("https://github.com/owner/repo"))
+        assertTrue(Updater.isValidRepoSlug("my-org/vlessok"))
+        assertTrue(Updater.isValidRepoSlug("user_1/vlessok.android"))
+
+        // SemVer comparison
+        assertEquals(0, Updater.compareSemVer("1.3.1", "v1.3.1"))
+        assertEquals(0, Updater.compareSemVer("V1.3.1+build6", "1.3.1"))
+        assertTrue(Updater.compareSemVer("1.3.2", "1.3.1") > 0)
+        assertTrue(Updater.compareSemVer("v1.10.0", "v1.2.9") > 0)
+        assertTrue(Updater.compareSemVer("2.0.0", "1.99.99") > 0)
+        assertTrue(Updater.compareSemVer("1.3.1", "1.3.1-rc1") > 0)
+        assertTrue(Updater.compareSemVer("1.3.1-beta2", "1.3.1-beta1") > 0)
+        assertTrue(Updater.compareSemVer("1.3.0", "1.3.1") < 0)
+
+        assertTrue(Updater.isNewerVersion("v1.3.2", "1.3.1"))
+        assertTrue(Updater.isNewerVersion("v1.4.0", "1.3.1"))
+        assertFalse(Updater.isNewerVersion("v1.3.1", "1.3.1"))
+        assertFalse(Updater.isNewerVersion("v1.3.0", "1.3.1"))
+        assertFalse(Updater.isNewerVersion("v1.3.1-rc1", "1.3.1"))
     }
 }

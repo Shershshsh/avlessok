@@ -28,3 +28,8 @@
 -keep class kotlin.Metadata { *; }
 -dontwarn kotlinx.coroutines.**
 -dontwarn org.slf4j.**
+
+# Yandex AppMetrica SDK
+-keep class io.appmetrica.analytics.** { *; }
+-dontwarn io.appmetrica.analytics.**
+

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Тег релиза (например v1.2.0; пусто = взять versionName из app/build.gradle.kts)'
+        description: 'Тег релиза (например v1.2.1; пусто = взять versionName из app/build.gradle.kts)'
         required: false
         default: ''
       prerelease:
@@ -63,8 +63,17 @@ jobs:
         id: meta
         shell: bash
         run: |
+          APP_ID=$(grep -E 'applicationId\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           VERSION_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           VERSION_CODE=$(grep -E 'versionCode\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*=\s*([0-9]+).*/\1/')
+          if [ "$APP_ID" != "com.vlessok.app" ]; then
+            echo "::error::Invariant violation: applicationId must remain com.vlessok.app (found '$APP_ID'). Changing it breaks seamless updates!"
+            exit 1
+          fi
+          if [ -z "$VERSION_CODE" ] || [ "$VERSION_CODE" -lt 1 ]; then
+            echo "::error::Invalid versionCode: '$VERSION_CODE'"
+            exit 1
+          fi
           if [ "${{ github.event_name }}" = "push" ]; then
             TAG="${GITHUB_REF_NAME}"
           elif [ -n "${{ inputs.tag_name }}" ]; then
@@ -75,7 +84,7 @@ jobs:
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "Resolved version=${VERSION_NAME} (code ${VERSION_CODE}), tag=${TAG}"
+          echo "Resolved appId=${APP_ID}, version=${VERSION_NAME} (code ${VERSION_CODE}), tag=${TAG}"
 
       - name: Prepare signing keystores & environment
         id: signing
@@ -84,23 +93,30 @@ jobs:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          APPMETRICA_API_KEY: ${{ secrets.APPMETRICA_API_KEY }}
+          GITHUB_REPO_SLUG: ${{ github.repository }}
         run: |
           [ -f .env ] || cp .env.example .env 2>/dev/null || touch .env
-          if [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
-          elif [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v -keystore debug.keystore \
-              -storepass android -alias androiddebugkey -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+          if [ -n "$APPMETRICA_API_KEY" ]; then
+            sed -i '/^APPMETRICA_API_KEY=/d' .env
+            printf 'APPMETRICA_API_KEY=%s\n' "$APPMETRICA_API_KEY" >> .env
           fi
+          if [ -n "$GITHUB_REPO_SLUG" ]; then
+            sed -i '/^GITHUB_REPO=/d' .env
+            printf 'GITHUB_REPO=%s\n' "$GITHUB_REPO_SLUG" >> .env
+          fi
+          if [ ! -f debug.keystore.base64 ]; then
+            echo "::error::Missing debug.keystore.base64! Permanent repo keystore is required for seamless in-place APK upgrades."
+            exit 1
+          fi
+          base64 -d debug.keystore.base64 > debug.keystore
           if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
             echo "mode=release" >> "$GITHUB_OUTPUT"
             echo "Using release signing keystore (R8-minified APK)."
           else
             echo "mode=universal" >> "$GITHUB_OUTPUT"
-            echo "Release keystore secrets not set; building signed universal APK with repo debug.keystore."
+            echo "Using permanent repo debug.keystore.base64 (seamless in-place upgrades over previous vlessok APKs)."
           fi
 
       - name: Run unit & Robolectric tests
@@ -121,7 +137,7 @@ jobs:
         shell: bash
         run: gradle :app:assembleDebug --no-daemon --stacktrace
 
-      - name: Package release assets & checksums
+      - name: Verify APK signing consistency & package release assets
         id: package
         shell: bash
         run: |
@@ -134,10 +150,26 @@ jobs:
             SRC_APK="app/build/outputs/apk/release/app-release.apk"
             OUT_APK="vlessok-${VERSION}-release.apk"
             BUILD_NOTE="Релизная сборка с оптимизацией R8 и сжатием ресурсов."
+            EXPECTED_KEYSTORE="my-upload-key.jks"
+            EXPECTED_PASS="${{ secrets.STORE_PASSWORD }}"
+            EXPECTED_ALIAS="upload"
           else
             SRC_APK="app/build/outputs/apk/debug/app-debug.apk"
             OUT_APK="vlessok-${VERSION}-universal.apk"
-            BUILD_NOTE="Универсальный подписанный APK (совместим с обновлениями поверх предыдущих сборок vlessok)."
+            BUILD_NOTE="Универсальный подписанный APK — устанавливается поверх предыдущих версий vlessok с сохранением всех профилей, подписок и выбранных приложений."
+            EXPECTED_KEYSTORE="debug.keystore"
+            EXPECTED_PASS="android"
+            EXPECTED_ALIAS="androiddebugkey"
+          fi
+
+          # Verify APK signing certificate SHA-256 matches the expected permanent keystore
+          EXPECTED_SHA256=$(keytool -list -v -keystore "$EXPECTED_KEYSTORE" -storepass "$EXPECTED_PASS" -alias "$EXPECTED_ALIAS" | awk -F'SHA256: ' '/SHA256:/{print $2; exit}' | tr -d '[:space:]')
+          ACTUAL_SHA256=$(keytool -printcert -jarfile "$SRC_APK" | awk -F'SHA256: ' '/SHA256:/{print $2; exit}' | tr -d '[:space:]')
+          echo "Expected cert SHA-256: ${EXPECTED_SHA256}"
+          echo "Actual APK cert SHA-256: ${ACTUAL_SHA256}"
+          if [ -z "$EXPECTED_SHA256" ] || [ "$EXPECTED_SHA256" != "$ACTUAL_SHA256" ]; then
+            echo "::error::APK signing certificate mismatch! Refusing to publish an APK that would break in-place upgrades."
+            exit 1
           fi
 
           cp "$SRC_APK" "dist/${OUT_APK}"
@@ -157,6 +189,7 @@ jobs:
           ### Файл и проверка целостности
           - **APK:** \`${OUT_APK}\` (${APK_SIZE})
           - **SHA-256:** \`${APK_SHA}\`
+          - **Cert SHA-256:** \`${ACTUAL_SHA256}\`
 
           Подробный список изменений доступен в [docs/changelog.md](docs/changelog.md).
           EOF

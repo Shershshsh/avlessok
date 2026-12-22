@@ -1,73 +1,94 @@
-# vlessok
+# vlessok — Android VPN Client (VLESS / Reality / XHTTP / Hysteria 2)
 
-Нативный Android VPN-клиент для протоколов **VLESS** и **Hysteria 2** на базе **Kotlin** и **Jetpack Compose (Material 3)** с двухъядерной архитектурой (**sing-box** + **Xray-core** + **hevtunnel**).
+Техническая документация и рабочая база Android-клиента **`vlessok`** (`com.vlessok.app`, текущая версия **`v1.3.1`**, `versionCode = 6`).
 
-> Текущая версия: **v1.2.0** (`versionCode = 3`)
+> **Для AI-агентов и разработчиков:** перед любыми правками обязательно ознакомьтесь с нормативными правилами в [`AGENTS.md`](./AGENTS.md).
 
-## Основные возможности
+---
 
-- **Два актуальных ядра в одном приложении**:
-  - **Xray-core** (`v26.11.9`) — используется для VLESS-транспортов **XHTTP / SplitHTTP** (`mode`: `auto`, `packet-up`, `stream-up`, `stream-one`, включая `extra` и `spiderX`), а также постквантовых профилей VLESS (`pqv` / `mldsa65Verify`, VLESS `encryption`).
-  - **sing-box** (`v1.14.8`) — используется для **Hysteria 2** (QUIC, Port Hopping `mport`/`server_ports`, обфускация `salamander`, лимиты `up_mbps`/`down_mbps`) и VLESS-транспортов `TCP` (включая `xtls-rprx-vision`), `WebSocket`, `gRPC` и `HTTPUpgrade`.
-- **Подписки и Deep-link импорт**:
-  - Полноценное управление подписками: сохранение в Room (`subscriptions`), парсинг заголовков `subscription-userinfo` (шкала использованного/общего трафика и дата истечения) и `profile-title` (включая `base64:`), обновление по одной или кнопкой «Обновить все» с сохранением ручных профилей и активного сервера.
-  - Системный перехват ссылок **`vless://`**, **`hysteria2://`** и **`hy2://`** (deep-link в `MainActivity`) с диалогом предпросмотра и подтверждения импорта.
-  - Пакетный импорт смешанных списков и Base64-подписок (VLESS + Hysteria 2).
-- **Системная интеграция Android**:
-  - Добавление плитки **Quick Settings** (`VlessTileService`) в шторку быстрых настроек в один тап через `StatusBarManager.requestAddTileService` (Android 13+) или с пошаговой инструкцией на Android 8–12.
-  - Опциональный **автозапуск VPN после перезагрузки** (`BootReceiver`, `RECEIVE_BOOT_COMPLETED`) с безопасным фоллбэком на уведомление быстрого подключения на Android 14/15.
-  - Быстрый переход в системный **Always-on VPN** (`Settings.ACTION_VPN_SETTINGS`).
-- **Безопасность и защита от утечек**:
-  - Поддержка **XTLS Reality** (`pbk`, `sid`, `sni`, `fp`, `spx`, `pqv` / `mldsa65Verify`), постквантового шифрования VLESS (`encryption`), классического **TLS** (`alpn`, `allowInsecure`) и **Hysteria 2 QUIC TLS**.
-  - Шифрование чувствительных полей (`uuid`/пароль, `pbk`, `obfsPassword`) локально через **Android Keystore (AES-GCM)**.
-  - **DNS Leak Protection**: маршрутизация DNS проксируемого трафика через DoH (`https://1.1.1.1/dns-query`, `https://8.8.8.8/dns-query`) с верхнеуровневым тегом `dns.tag = "dns-remote"` в Xray и привязкой `hosts-dns` в `sing-box`.
-  - **IPv6 Leak Guard**: перехват и блокировка IPv6 (`::/0`) внутри TUN-интерфейса и ядра.
-- **Гибкое разделение трафика (Split Tunneling), диагностика и адаптивный MTU**:
-  - Режимы **RULE** (всё напрямую по умолчанию — через VPN идут только отмеченные пресеты, домены, IP/CIDR, Geo и выбранные приложения; опциональная блокировка рекламы/трекеров) и **GLOBAL** (весь трафик). Выделенный пресет **Gemini / Google AI** и автоматическое подключение зависимых пакетов Google/Play Сервисов (`AppDependencyResolver`) при выборе Gemini в Per-App VPN.
-  - **Автоопределение MTU** (`MtuDetector`) по активной сети (Wi-Fi / 4G/5G / Ethernet / вложенный VPN) и ручной выбор (`1280` / `1380` / `1420` / `1500`).
-  - Живая телеметрия скорости/трафика, сквозной пинг и Exit IP через `probe-in` (`127.0.0.1:20809`), детектор сбоев рукопожатия (`TunnelHealthMonitor`) с предупреждением на главном экране и экспорт JSON-диагностики.
+## Ключевые характеристики
 
-## Сборка, R8 и мультиархитектурность (Multi-ABI)
+- **Платформа:** Android (`minSdk = 24`, `targetSdk = 36`, `compileSdk = 36`), Kotlin + Jetpack Compose (Material Design 3, адаптивный layout `NavigationBar` / `NavigationRail`).
+- **Двухъядерный стек:**
+  - **Xray-core `v26.11.9`** (`libxray.so`) — `VLESS` (TCP / XHTTP / gRPC / WebSocket, Reality, TLS, Vision, `encryption`, `pqv`).
+  - **sing-box `v1.14.8`** (`libsingbox.so`) — `Hysteria 2` (`hysteria2://`, `hy2://`, QUIC, Salamander obfs, `mport`).
+  - **hev-socks5-tunnel** (`libhev_socks5_tunnel.so`) — высокопроизводительный TUN ↔ SOCKS5 мост.
+- **Маршрутизация:** чистый **Per-App VPN** (`RULE` через `VpnService.Builder.addAllowedApplication`) с умными пресетами (включая `Gemini` с companion-пакетами) и глобальный режим (`GLOBAL`).
+- **Хранение данных:** Room SQLite (`version = 7`, детерминированные миграции `v1 -> v7`, `fallbackToDestructiveMigration(false)`), AES-GCM шифрование секретов через Android Keystore (`VlessVpnKeyAlias`), Preferences DataStore (`vless_settings`).
+- **Бесшовные обновления:** неизменный `applicationId` и ключ подписи (`debug.keystore.base64`), автопроверка свежих релизов из GitHub Releases (`AppUpdateChecker`), автовосстановление туннеля после установки поверх (`BootReceiver` на `ACTION_MY_PACKAGE_REPLACED`).
+- **Диагностика и телеметрия:** Yandex AppMetrica (`io.appmetrica.analytics:analytics:8.6.0`, `AppTelemetry`) с автоматическим редактированием всех секретов/IP + локальный журнал `VpnLogger` и экспорт `.txt` отчёта.
 
-Задача `preBuild` в `app/build.gradle.kts` автоматически загружает и распаковывает нативные бинарные файлы ядер в `app/src/main/jniLibs/<abi>/`:
+---
 
-- `arm64-v8a`, `x86_64`: `libsing-box.so` (`v1.14.8`) + `libxray.so` (`v26.11.9`)
-- `armeabi-v7a`, `x86`: `libsing-box.so` (`v1.14.8`) (для `Xray-core v26.11.9` в официальных релизах XTLS публикуются `arm64-v8a` и `amd64/x86_64`; целостность и актуальность бинарников проверяется при сборке по SHA-256 и встроенным маркерам версии в `app/.core-versions/`)
+## Структура проекта
 
-В `release`-сборке включены **R8-минификация (`isMinifyEnabled = true`)** и **сжатие ресурсов (`isShrinkResources = true`)** с правилами `app/proguard-rules.pro` для сохранения JNI-моста `hevtunnel`, Room и компонентов манифеста.
-
-### Команды сборки и тестирования
-
-```bash
-# Сборка отладочного APK (с автоматической загрузкой ядер при необходимости)
-./gradlew assembleDebug
-
-# Запуск JVM unit-тестов и Robolectric + Compose UI тестов
-./gradlew :app:testDebugUnitTest
-
-# Проверка R8-минификации релизной сборки
-./gradlew :app:minifyReleaseWithR8
+```text
+.
+├── AGENTS.md                           # Нормативные правила для AI-агентов и разработчиков
+├── README.md                           # Обзор проекта, сборка, переменные окружения
+├── .env.example                        # Шаблон переменных окружения (Secrets Gradle Plugin)
+├── debug.keystore.base64               # Канонический ключ подписи APK (НЕ ИЗМЕНЯТЬ!)
+├── .github/workflows/
+│   ├── ci.yml                          # PR/push проверки, unit+Robolectric тесты, guard-проверки
+│   └── release.yml                     # Релизная сборка по тегу v*, проверка SHA-256 сертификата, GitHub Release
+├── docs/
+│   ├── architecture.md                 # Архитектура слоёв, БД, DataStore, UI и VPN-жизненного цикла
+│   ├── cores-and-configs.md            # Двухъядерный движок Xray/sing-box, конфиги и Per-App маршрутизация
+│   ├── seamless-updates-and-releases.md# Бесшовные обновления, подпись, Room-миграции, GitHub Releases
+│   ├── telemetry-and-debugging.md      # Yandex AppMetrica, каталог событий, редакция секретов, диагностика
+│   └── changelog.md                    # Полная история версий и versionCode
+└── app/
+    ├── build.gradle.kts                # Версии, Secrets Gradle Plugin, signingConfigs, зависимости
+    └── src/
+        ├── main/java/com/example/
+        │   ├── VlessokApp.kt           # Инициализация AppMetrica и глобального crash-handler
+        │   ├── MainActivity.kt         # Adaptive Compose Shell, deep links, Intent.ACTION_VIEW
+        │   ├── data/                   # Room (v7), DAO, репозитории, CryptoHelper, DataStore, RulePresetEngine
+        │   ├── vpn/                    # VlessVpnService, BootReceiver, QuickTileService, NativeCoreManager, генераторы конфигов
+        │   ├── network/                # AppUpdateChecker, SubscriptionFetcher, LatencyChecker, MtuDetector
+        │   ├── parser/                 # VlessUrlParser (vless://, hysteria2://, hy2://)
+        │   ├── telemetry/              # AppTelemetry (AppMetrica + фильтр шума + батчинг логов)
+        │   ├── log/                    # VpnLogger, DiagnosticReportBuilder
+        │   └── ui/                     # Airy Pastel тема, VpnViewModel, 4 экрана (Dashboard/Profiles/Rules/Settings)
+        └── test/java/com/example/      # Pure JVM + Robolectric тесты (миграции, парсеры, UI, телеметрия, апдейтер)
 ```
 
-### Автоматические GitHub Releases (APK)
+---
 
-Универсальный APK (`~168 МБ` с двумя ядрами и geo-базами) превышает лимит обычного `git push` (100 МБ), поэтому публикация готовых APK автоматизирована через **GitHub Actions**:
+## Переменные окружения и секреты
 
-- **Публикация релиза с APK** (`.github/workflows/release.yml`):
-  - **Автоматически** при пуше тега вида `v1.2.0` (`git tag v1.2.0 && git push origin v1.2.0`), либо
-  - **В один клик** во вкладке **Actions → Build & Release APK → Run workflow** (создаст релиз `v1.2.0` с прикреплённым `.apk` и `SHA256SUMS.txt`).
-  - Без дополнительных секретов собирается универсальный APK с постоянным ключом `debug.keystore.base64` (поддерживает обновление поверх старой версии без переустановки). Если задать секреты репозитория `RELEASE_KEYSTORE_BASE64`, `STORE_PASSWORD` и `KEY_PASSWORD` (`keyAlias = "upload"`), автоматически собирается R8-релизный APK.
-- **Сборка на каждый пуш** (`.github/workflows/ci.yml`): прогоняет автотесты и прикладывает свежий APK в **Artifacts** на каждый коммит в `main`.
+Проект использует **Secrets Gradle Plugin** (`.env` / AI Studio Secrets / GitHub Secrets). Файл `local.properties` **не используется**.
 
+| Переменная | Обязательность | Где задаётся | Назначение |
+|---|---|---|---|
+| `APPMETRICA_API_KEY` | Опционально (для прод-аналитики) | AI Studio Secrets / GitHub Secret `APPMETRICA_API_KEY` | Ключ Yandex AppMetrica. Если не задан или содержит `DEFAULT_VALUE`, SDK безопасно пропускает инициализацию. |
+| `GITHUB_REPO` | Автоматически в CI | GitHub Actions инжектирует `${{ github.repository }}` (или AI Studio Secrets `owner/repo`) | Репозиторий GitHub для проверки свежих релизов в `AppUpdateChecker`. |
+| `RELEASE_KEYSTORE_BASE64` (+ `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS`, `RELEASE_KEY_PASSWORD`) | Не используется по умолчанию | GitHub Secrets | Только если когда-либо потребуется отдельный прод-ключ. **Внимание:** текущие устройства подписаны `debug.keystore.base64` — смена ключа сломает установку поверх! |
 
-## Разрешения и соответствие Google Play
+> **Важно:** в `.env.example` значения **обязаны** быть непустыми (`*_DEFAULT_VALUE`), иначе Secrets Gradle Plugin сгенерирует невалидный `BuildConfig.java`.
 
-- Приложение **не запрашивает** `QUERY_ALL_PACKAGES` — список пользовательских приложений получается через `<queries>` для `ACTION_MAIN` + `CATEGORY_LAUNCHER`, а системные зависимости Gemini (`Google`, `Play Services`, `GSF`, `WebView`) объявлены точечными `<package>`-тегами.
-- Для отображения постоянного уведомления VPN-сервиса на Android 13+ (`API 33+`) выполняется стандартный runtime-запрос `POST_NOTIFICATIONS`.
-- `RECEIVE_BOOT_COMPLETED` используется только при явном включении тумблера автозапуска в настройках и соблюдает ограничения фонового запуска FGS на Android 14/15.
+---
 
-## Документация проекта
+## Сборка и тестирование
 
-- [Архитектура приложения](docs/architecture.md) — слои MVVM, Room v7, DataStore, Keystore, `TunnelHealthMonitor`, `BootReceiver` и жизненный цикл `VlessVpnService`.
-- [Ядра и генерация конфигураций](docs/cores-and-configs.md) — выбор `Xray-core` / `sing-box`, Hysteria 2 + VLESS XHTTP, порты `20808`/`20809`, Per-App VPN и DNS/IPv6-защита.
-- [Журнал изменений](docs/changelog.md) — история релизов, исправлений и обновлений.
+```bash
+# 1. Прогон всех unit и Robolectric тестов (JVM, без эмулятора)
+./gradlew :app:testDebugUnitTest
+
+# 2. Сборка debug APK
+./gradlew :app:assembleDebug
+
+# 3. Сборка release APK (подписывается debug.keystore при отсутствии custom keystore)
+./gradlew :app:assembleRelease
+```
+
+---
+
+## Навигация по документации
+
+1. **[`AGENTS.md`](./AGENTS.md)** — жёсткие правила, инварианты бесшовного обновления, Play Policy, дизайн-токены и чек-лист релиза.
+2. **[`docs/architecture.md`](./docs/architecture.md)** — детальная архитектура модулей, схема БД Room v7, DataStore, шифрование и жизненный цикл `VlessVpnService`.
+3. **[`docs/cores-and-configs.md`](./docs/cores-and-configs.md)** — Xray-core vs sing-box, генерация JSON-конфигов, Per-App VPN и DNS/IPv6/MTU защита.
+4. **[`docs/seamless-updates-and-releases.md`](./docs/seamless-updates-and-releases.md)** — как гарантируется установка поверх без потери данных, CI/CD проверки подписи, Room-миграции и GitHub Auto-Update.
+5. **[`docs/telemetry-and-debugging.md`](./docs/telemetry-and-debugging.md)** — Yandex AppMetrica, каталог событий, фильтрация шума, редакция ключей и разбор диагностических отчётов.
+6. **[`docs/changelog.md`](./docs/changelog.md)** — история релизов (`versionCode` 1..6).

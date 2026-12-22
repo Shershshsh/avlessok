@@ -6,8 +6,17 @@
    See https://developer.android.com/about/versions/12/backup-restore
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <!-- Exclude Room DB containing Android Keystore AES-GCM ciphertext that cannot decrypt on a different device.
+         Local in-place APK upgrades on the same device ALWAYS preserve all databases, DataStore, and Keystore keys. -->
+    <exclude domain="database" path="vpn_client_database" />
+    <exclude domain="database" path="vpn_client_database-wal" />
+    <exclude domain="database" path="vpn_client_database-shm" />
+
+    <!-- Exclude AppMetrica internal telemetry cache DBs so partial backup restores never leave missing tables (e.g. binary_data). -->
+    <exclude domain="database" path="metrica_data.db" />
+    <exclude domain="database" path="metrica_client_data.db" />
+    <exclude domain="database" path="metrica_aip.db" />
+    <exclude domain="database" path="service_main.db" />
+    <exclude domain="database" path="client.db" />
+    <exclude domain="database" path="auto_inapp.db" />
 </full-backup-content>

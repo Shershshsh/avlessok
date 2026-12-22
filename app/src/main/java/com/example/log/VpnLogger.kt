@@ -44,6 +44,9 @@ object VpnLogger {
     @Volatile
     private var initialized = false
 
+    @Volatile
+    var onLogRecorded: ((String) -> Unit)? = null
+
     private val timeFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss.SSS")
     private val fullDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS")
     private val fileStampFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")
@@ -118,6 +121,7 @@ object VpnLogger {
             _logsFlow.value = logList.toList()
             appendLineToFileLocked(fileLine)
         }
+        onLogRecorded?.invoke(formattedLine)
     }
 
     fun logCrashTrace(trace: String) {

@@ -36,4 +36,8 @@ class RoutingRuleRepository(private val routingRuleDao: RoutingRuleDao) {
     suspend fun clearRules() {
         routingRuleDao.clearAllRules()
     }
+
+    suspend fun cleanupLegacyNonAppRules(): Int {
+        return routingRuleDao.deleteNonProxyAppRules()
+    }
 }

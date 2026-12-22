@@ -84,7 +84,7 @@ fun HeroConnectionStage(
     val modeSummary = if (routingMode == "GLOBAL") {
         "Весь трафик через VPN"
     } else {
-        "По правилам ($proxyRulesCount)"
+        "Приложения ($proxyRulesCount)"
     }
 
     val subtitle = when {
@@ -566,92 +566,79 @@ fun BottomControlDock(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Tier 1: Routing Mode Switcher with full 48.dp touch targets
+            // Tier 1: Full-width Routing Mode Switcher with full 48.dp touch targets
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .border(
+                        1.dp,
+                        MaterialTheme.colorScheme.outline,
+                        RoundedCornerShape(16.dp)
+                    )
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Box(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(end = 8.dp)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(ruleBg)
+                        .clickable { onSetMode("RULE") }
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .testTag("mode_rule_chip"),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = if (isRule) Icons.AutoMirrored.Filled.AltRoute else Icons.Default.Public,
-                        contentDescription = "Режим маршрутизации",
-                        tint = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Column {
-                        Text(
-                            text = "Режим работы",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Apps,
+                            contentDescription = null,
+                            tint = ruleFg,
+                            modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = if (isRule) "По правилам" else "Весь трафик",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            text = "Приложения",
+                            fontSize = 12.sp,
+                            fontWeight = if (isRule) FontWeight.Bold else FontWeight.Medium,
+                            color = ruleFg,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-
-                Row(
+                Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .border(
-                            1.dp,
-                            MaterialTheme.colorScheme.outline,
-                            RoundedCornerShape(16.dp)
-                        )
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(globalBg)
+                        .clickable { onSetMode("GLOBAL") }
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .testTag("mode_global_chip"),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .widthIn(min = 72.dp)
-                            .heightIn(min = 42.dp)
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(ruleBg)
-                            .clickable { onSetMode("RULE") }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                            .testTag("mode_rule_chip"),
-                        contentAlignment = Alignment.Center
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = "RULE",
-                            fontSize = 11.sp,
-                            fontWeight = if (isRule) FontWeight.Bold else FontWeight.Medium,
-                            letterSpacing = 0.4.sp,
-                            color = ruleFg
+                        Icon(
+                            imageVector = Icons.Default.Public,
+                            contentDescription = null,
+                            tint = globalFg,
+                            modifier = Modifier.size(16.dp)
                         )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .widthIn(min = 72.dp)
-                            .heightIn(min = 42.dp)
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(globalBg)
-                            .clickable { onSetMode("GLOBAL") }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                            .testTag("mode_global_chip"),
-                        contentAlignment = Alignment.Center
-                    ) {
                         Text(
-                            text = "GLOBAL",
-                            fontSize = 11.sp,
+                            text = "Весь трафик",
+                            fontSize = 12.sp,
                             fontWeight = if (!isRule) FontWeight.Bold else FontWeight.Medium,
-                            letterSpacing = 0.4.sp,
-                            color = globalFg
+                            color = globalFg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

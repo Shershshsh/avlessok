@@ -21,6 +21,7 @@ import com.example.data.VlessProfile
 import com.example.log.VpnLogger
 import com.example.network.MtuDetector
 import com.example.network.TrafficFormatter
+import com.example.telemetry.AppTelemetry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -199,7 +200,7 @@ class VlessVpnService : VpnService() {
             action == ACTION_STOP -> {
                 serviceScope.launch {
                     serviceMutex.withLock {
-                        stopVpnInternal(stopServiceAfter = true)
+                        stopVpnInternal(stopServiceAfter = true, reason = "user_stop")
                     }
                 }
             }
@@ -210,7 +211,7 @@ class VlessVpnService : VpnService() {
                 serviceScope.launch {
                     serviceMutex.withLock {
                         VpnLogger.logAction("Сервис", "Перезапуск VPN с обновлёнными параметрами...")
-                        stopVpnInternal(stopServiceAfter = false)
+                        stopVpnInternal(stopServiceAfter = false, reason = "restart")
                         delay(250)
                         startVpnInternal(params)
                     }
@@ -274,6 +275,7 @@ class VlessVpnService : VpnService() {
             return
         }
 
+        val connectStartedAtMs = System.currentTimeMillis()
         isIntentionalStop = false
         currentLaunchParams = params
         _lastError.value = null
@@ -286,6 +288,12 @@ class VlessVpnService : VpnService() {
         val mtuResult = MtuDetector.detect(applicationContext, params.configuredMtu)
         activeMtu.value = mtuResult.mtu
         activeMtuSummary.value = mtuResult.formatSummary()
+        AppTelemetry.updateVpnEnvironment(
+            state = "CONNECTING",
+            routingMode = params.routingMode,
+            activeMtu = mtuResult.mtu,
+            lastError = "none"
+        )
         VpnLogger.logAction(
             "VPN",
             "Запуск (режим: ${params.routingMode}, DNS-защита: ${params.dnsLeak}, IPv6-блок: ${params.blockIpv6}, MTU: ${mtuResult.formatSummary()})"
@@ -301,7 +309,7 @@ class VlessVpnService : VpnService() {
             }
 
             if (profile == null) {
-                failAndStop("Профиль подключения не найден. Добавьте сервер во вкладке «Профили».")
+                failAndStop("Профиль подключения не найден. Добавьте сервер во вкладке «Профили».", stage = "profile_missing")
                 return
             }
 
@@ -333,6 +341,28 @@ class VlessVpnService : VpnService() {
             if (localDnsIp.isNotEmpty()) {
                 VpnLogger.logAction("Сеть", "Локальный DNS: $localDnsIp")
             }
+
+            AppTelemetry.updateVpnEnvironment(
+                coreEngine = coreName,
+                protocol = "${profile.protocolBadge}/${profile.type}/${profile.security}",
+                selectedAppsCount = installedProxyApps.size
+            )
+            AppTelemetry.trackEvent(
+                "vpn_connect_attempt",
+                mapOf(
+                    "routing_mode" to params.routingMode,
+                    "core" to coreName,
+                    "protocol" to profile.protocolBadge,
+                    "transport" to profile.type,
+                    "security" to profile.security,
+                    "mtu" to mtuResult.mtu,
+                    "network_transport" to mtuResult.transportLabel,
+                    "selected_apps_count" to installedProxyApps.size,
+                    "effective_per_app" to effectivePerAppProxy,
+                    "has_local_dns" to localDnsIp.isNotEmpty(),
+                    "has_server_ip" to serverIp.isNotEmpty()
+                )
+            )
 
             // 3. Prepare assets & generate core JSON config
             val xrayAssetDir = if (useXray) coreManager.prepareXrayGeoAssets() else null
@@ -376,7 +406,7 @@ class VlessVpnService : VpnService() {
                 val abiHint = if (useXray) {
                     " Для XHTTP (Xray-core) поддерживаются arm64-v8a и x86_64."
                 } else ""
-                failAndStop("Не найден бинарник $coreName для архитектуры ($abis).$abiHint")
+                failAndStop("Не найден бинарник $coreName для архитектуры ($abis).$abiHint", stage = "binary_missing")
                 return
             }
 
@@ -394,7 +424,21 @@ class VlessVpnService : VpnService() {
                     singBoxLastOutput.value = cleanLine
                     singBoxOutputLog.update { current -> (current + cleanLine).takeLast(80) }
                     TunnelHealthClassifier.classifyLogLine(cleanLine)?.let { warning ->
+                        val previousCode = _tunnelHealthWarning.value?.code
                         _tunnelHealthWarning.value = warning
+                        if (previousCode != warning.code) {
+                            AppTelemetry.trackError(
+                                groupId = "tunnel_health_${warning.code.name.lowercase()}",
+                                message = "${warning.title}: ${warning.message}",
+                                extras = mapOf(
+                                    "core" to coreName,
+                                    "core_version" to versionStr,
+                                    "warning_code" to warning.code.name,
+                                    "routing_mode" to params.routingMode
+                                ),
+                                recentLogs = singBoxOutputLog.value
+                            )
+                        }
                     }
                 },
                 onUnexpectedExit = { exitCode ->
@@ -407,16 +451,29 @@ class VlessVpnService : VpnService() {
                         }
                         VpnLogger.logError("Ядро", msg)
                         _lastError.value = msg
+                        val uptimeSec = connectedSinceMs.value?.let { (System.currentTimeMillis() - it) / 1000L } ?: 0L
+                        AppTelemetry.trackError(
+                            groupId = "core_unexpected_exit",
+                            message = msg,
+                            extras = mapOf(
+                                "core" to coreName,
+                                "core_version" to versionStr,
+                                "exit_code" to exitCode,
+                                "uptime_sec" to uptimeSec,
+                                "routing_mode" to params.routingMode
+                            ),
+                            recentLogs = singBoxOutputLog.value
+                        )
                         serviceScope.launch {
                             serviceMutex.withLock {
-                                stopVpnInternal(stopServiceAfter = true)
+                                stopVpnInternal(stopServiceAfter = true, reason = "core_crash")
                             }
                         }
                     }
                 }
             )
             if (!started) {
-                failAndStop("Не удалось запустить процесс $coreName.")
+                failAndStop("Не удалось запустить процесс $coreName.", stage = "core_start_failed")
                 return
             }
 
@@ -429,7 +486,7 @@ class VlessVpnService : VpnService() {
                 } else {
                     "Ядро $coreName не смогло открыть локальный порт $LOCAL_PROXY_PORT."
                 }
-                failAndStop(msg)
+                failAndStop(msg, stage = "socks_port_timeout")
                 return
             }
 
@@ -458,7 +515,7 @@ class VlessVpnService : VpnService() {
             )
 
             val pfd = vpnInterface ?: run {
-                failAndStop("Не удалось создать TUN-интерфейс.")
+                failAndStop("Не удалось создать TUN-интерфейс.", stage = "tun_establish_failed")
                 return
             }
             val fdNum = pfd.fd
@@ -481,27 +538,72 @@ class VlessVpnService : VpnService() {
                 org.amnezia.awg.hevtunnel.TProxyService.TProxyStartService(hevConfigFile.absolutePath, fdNum)
                 startHevLogMonitor(hevLogFile)
             } catch (e: Throwable) {
-                failAndStop("Ошибка запуска tun2socks: ${e.message}")
+                failAndStop("Ошибка запуска tun2socks: ${e.message}", stage = "hevtunnel_start_failed", throwable = e)
                 return
             }
 
             _vpnState.value = ConnectionStatus.CONNECTED
             connectedSinceMs.value = System.currentTimeMillis()
+            serviceScope.launch {
+                runCatching { VlessPreferencesRepository(applicationContext).setWasVpnActive(true) }
+            }
             VlessTileService.requestTileUpdate(applicationContext)
-            val modeLabel = if (params.routingMode.equals("GLOBAL", ignoreCase = true)) "Весь трафик" else "По правилам"
+            val modeLabel = if (params.routingMode.equals("GLOBAL", ignoreCase = true)) "Весь трафик" else "Приложения"
+            val connectDurationMs = (System.currentTimeMillis() - connectStartedAtMs).coerceAtLeast(0L)
+            AppTelemetry.updateVpnEnvironment(
+                state = "CONNECTED",
+                routingMode = params.routingMode,
+                coreEngine = coreName,
+                selectedAppsCount = allowedResolution.primaryPackages.size,
+                activeMtu = mtuResult.mtu
+            )
+            AppTelemetry.trackEvent(
+                "vpn_connect_success",
+                mapOf(
+                    "core" to coreName,
+                    "core_version" to versionStr,
+                    "protocol" to profile.protocolBadge,
+                    "transport" to profile.type,
+                    "security" to profile.security,
+                    "routing_mode" to params.routingMode,
+                    "connect_ms" to connectDurationMs,
+                    "mtu" to mtuResult.mtu,
+                    "network_transport" to mtuResult.transportLabel,
+                    "allowed_apps_count" to allowedResolution.primaryPackages.size,
+                    "companion_apps_count" to allowedResolution.companionPackages.size,
+                    "allowed_packages" to allowedResolution.primaryPackages,
+                    "companion_packages" to allowedResolution.companionPackages
+                )
+            )
             VpnLogger.logAction("VPN", "Подключено ($coreName) • ${profile.name} • $modeLabel • MTU ${mtuResult.mtu}")
             VpnNotificationHelper.updateServiceNotification(this, "Подключено • ${profile.name} ($modeLabel)")
             startTrafficMonitor(profile.name, modeLabel)
             registerNetworkMonitor()
         } catch (e: Exception) {
-            failAndStop("Сбой подключения: ${e.message ?: "неизвестная ошибка"}")
+            failAndStop("Сбой подключения: ${e.message ?: "неизвестная ошибка"}", stage = "unexpected_exception", throwable = e)
         }
     }
 
-    private fun failAndStop(message: String) {
-        VpnLogger.logError("VPN", message)
+    private fun failAndStop(message: String, stage: String = "unknown", throwable: Throwable? = null) {
+        VpnLogger.logError("VPN", message, throwable)
         _lastError.value = message
-        stopVpnInternal(stopServiceAfter = true)
+        val prof = _activeProfile.value
+        AppTelemetry.trackError(
+            groupId = "vpn_connect_failure_$stage",
+            message = message,
+            throwable = throwable,
+            extras = mapOf(
+                "stage" to stage,
+                "routing_mode" to (currentLaunchParams?.routingMode ?: "RULE"),
+                "core" to (prof?.coreEngineLabel ?: "unknown"),
+                "protocol" to (prof?.protocolBadge ?: "unknown"),
+                "transport" to (prof?.type ?: "unknown"),
+                "security" to (prof?.security ?: "unknown"),
+                "mtu" to activeMtu.value
+            ),
+            recentLogs = singBoxOutputLog.value
+        )
+        stopVpnInternal(stopServiceAfter = true, reason = "error_$stage")
     }
 
     private fun resolveServerIp(server: String): String {
@@ -598,7 +700,7 @@ class VlessVpnService : VpnService() {
             ?: throw IllegalStateException("Система отклонила создание TUN-интерфейса (нет разрешения VPN).")
     }
 
-    private fun stopVpnInternal(stopServiceAfter: Boolean) {
+    private fun stopVpnInternal(stopServiceAfter: Boolean, reason: String = "stop") {
         if (_vpnState.value == ConnectionStatus.DISCONNECTED && !coreManager.hasProcess() && vpnInterface == null) {
             if (stopServiceAfter) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -607,10 +709,16 @@ class VlessVpnService : VpnService() {
             return
         }
 
+        val sessionDurationSec = connectedSinceMs.value?.let { ((System.currentTimeMillis() - it) / 1000L).coerceAtLeast(0L) } ?: 0L
+        val finalRx = sessionRxBytes.value
+        val finalTx = sessionTxBytes.value
+        val endingProfile = _activeProfile.value
+        val wasConnected = _vpnState.value == ConnectionStatus.CONNECTED
+
         isIntentionalStop = true
         _vpnState.value = ConnectionStatus.DISCONNECTING
         VlessTileService.requestTileUpdate(applicationContext)
-        VpnLogger.logAction("VPN", "Отключение туннеля...")
+        VpnLogger.logAction("VPN", "Отключение туннеля ($reason)...")
 
         networkReconfigureJob?.cancel()
         networkReconfigureJob = null
@@ -643,8 +751,30 @@ class VlessVpnService : VpnService() {
         _activeProfile.value = null
         _tunnelHealthWarning.value = null
         _vpnState.value = ConnectionStatus.DISCONNECTED
+        if (reason == "user_stop" || reason == "revoked" || reason.startsWith("error_")) {
+            serviceScope.launch {
+                runCatching { VlessPreferencesRepository(applicationContext).setWasVpnActive(false) }
+            }
+        }
         VlessTileService.requestTileUpdate(applicationContext)
         VpnLogger.logAction("VPN", "Туннель отключён.")
+
+        AppTelemetry.updateVpnEnvironment(state = "DISCONNECTED")
+        if (wasConnected || sessionDurationSec > 0L) {
+            AppTelemetry.trackEvent(
+                "vpn_session_end",
+                mapOf(
+                    "reason" to reason,
+                    "duration_sec" to sessionDurationSec,
+                    "rx_kb" to (finalRx / 1024L),
+                    "tx_kb" to (finalTx / 1024L),
+                    "core" to (endingProfile?.coreEngineLabel ?: "unknown"),
+                    "protocol" to (endingProfile?.protocolBadge ?: "unknown"),
+                    "routing_mode" to (currentLaunchParams?.routingMode ?: "RULE")
+                )
+            )
+        }
+        AppTelemetry.flushLogBuffer(trigger = "vpn_stop_$reason")
 
         if (stopServiceAfter) {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -692,13 +822,24 @@ class VlessVpnService : VpnService() {
                 newLocalDns = detectedDns
             )
             if (needsRestart) {
+                val oldMtu = activeMtu.value
+                val dnsChanged = activeLocalDns.value != detectedDns
+                AppTelemetry.trackEvent(
+                    "network_change_reconfigure",
+                    mapOf(
+                        "old_mtu" to oldMtu,
+                        "new_mtu" to detectedMtu.mtu,
+                        "network_transport" to detectedMtu.transportLabel,
+                        "dns_changed" to dnsChanged
+                    )
+                )
                 VpnLogger.logAction(
                     "Сеть",
-                    "Смена сети (${detectedMtu.transportLabel}): автоперенастройка туннеля (MTU ${activeMtu.value} -> ${detectedMtu.mtu}, DNS ${activeLocalDns.value.ifEmpty { "н/д" }} -> ${detectedDns.ifEmpty { "н/д" }})"
+                    "Смена сети (${detectedMtu.transportLabel}): автоперенастройка туннеля (MTU $oldMtu -> ${detectedMtu.mtu}, DNS ${activeLocalDns.value.ifEmpty { "н/д" }} -> ${detectedDns.ifEmpty { "н/д" }})"
                 )
                 serviceMutex.withLock {
                     if (isIntentionalStop || _vpnState.value != ConnectionStatus.CONNECTED) return@withLock
-                    stopVpnInternal(stopServiceAfter = false)
+                    stopVpnInternal(stopServiceAfter = false, reason = "network_reconfig")
                     delay(250)
                     startVpnInternal(params)
                 }
@@ -829,9 +970,10 @@ class VlessVpnService : VpnService() {
 
     override fun onRevoke() {
         VpnLogger.logAction("VPN", "Системное разрешение VPN отозвано.")
+        AppTelemetry.trackEvent("vpn_permission_revoked")
         serviceScope.launch {
             serviceMutex.withLock {
-                stopVpnInternal(stopServiceAfter = true)
+                stopVpnInternal(stopServiceAfter = true, reason = "revoked")
             }
         }
         super.onRevoke()

@@ -49,16 +49,29 @@ jobs:
 
       - name: Prepare signing keystore & environment
         shell: bash
+        env:
+          APPMETRICA_API_KEY: ${{ secrets.APPMETRICA_API_KEY }}
+          GITHUB_REPO_SLUG: ${{ github.repository }}
         run: |
-          [ -f .env ] || cp .env.example .env 2>/dev/null || touch .env
-          if [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
-          elif [ ! -f debug.keystore ]; then
-            keytool -genkeypair -v -keystore debug.keystore \
-              -storepass android -alias androiddebugkey -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+          APP_ID=$(grep -E 'applicationId\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          if [ "$APP_ID" != "com.vlessok.app" ]; then
+            echo "::error::Invariant violation: applicationId must remain com.vlessok.app (found '$APP_ID')."
+            exit 1
           fi
+          [ -f .env ] || cp .env.example .env 2>/dev/null || touch .env
+          if [ -n "$APPMETRICA_API_KEY" ]; then
+            sed -i '/^APPMETRICA_API_KEY=/d' .env
+            printf 'APPMETRICA_API_KEY=%s\n' "$APPMETRICA_API_KEY" >> .env
+          fi
+          if [ -n "$GITHUB_REPO_SLUG" ]; then
+            sed -i '/^GITHUB_REPO=/d' .env
+            printf 'GITHUB_REPO=%s\n' "$GITHUB_REPO_SLUG" >> .env
+          fi
+          if [ ! -f debug.keystore.base64 ]; then
+            echo "::error::Missing debug.keystore.base64! Permanent repo keystore is required for seamless updates."
+            exit 1
+          fi
+          base64 -d debug.keystore.base64 > debug.keystore
 
       - name: Run unit & Robolectric tests
         shell: bash

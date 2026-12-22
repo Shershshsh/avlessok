@@ -83,31 +83,27 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val ALL_MIGRATIONS: Array<Migration> = arrayOf(
+            MIGRATION_1_2,
+            MIGRATION_2_3,
+            MIGRATION_3_4,
+            MIGRATION_4_5,
+            MIGRATION_5_6,
+            MIGRATION_6_7
+        )
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
+                // IMMUTABLE INVARIANTS for seamless in-place upgrades:
+                // 1. Database filename MUST remain "vpn_client_database".
+                // 2. fallbackToDestructiveMigration(false) MUST NEVER be changed to true.
+                // 3. Every future schema bump MUST append a non-destructive Migration to ALL_MIGRATIONS.
                 val instance = Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     "vpn_client_database"
                 )
-                    .addCallback(object : RoomDatabase.Callback() {
-                        override fun onCreate(db: SupportSQLiteDatabase) {
-                            super.onCreate(db)
-                            try {
-                                db.execSQL("INSERT INTO routing_rules (type, value, action) VALUES ('GEOSITE', 'category-ads-all', 'BLOCK')")
-                            } catch (e: Exception) {
-                                android.util.Log.e("AppDatabase", "Error populating default routing rules", e)
-                            }
-                        }
-                    })
-                    .addMigrations(
-                        MIGRATION_1_2,
-                        MIGRATION_2_3,
-                        MIGRATION_3_4,
-                        MIGRATION_4_5,
-                        MIGRATION_5_6,
-                        MIGRATION_6_7
-                    )
+                    .addMigrations(*ALL_MIGRATIONS)
                     .fallbackToDestructiveMigration(false)
                     .build()
                 INSTANCE = instance

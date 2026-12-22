@@ -88,7 +88,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `sing-box config in RULE mode routes unmatched direct and blocks IPv6`() {
+    fun `sing-box config in RULE mode switches between direct and per-app proxy and blocks IPv6`() {
         val profile = VlessProfile(
             name = "Test",
             server = "1.2.3.4",
@@ -100,41 +100,47 @@ class ExampleRobolectricTest {
             pbkEncrypted = "test_pbk",
             sid = "abcd"
         )
-        val domainRule = RoutingRule(
-            type = RoutingRule.TYPE_DOMAIN,
-            value = "instagram.com",
-            action = RoutingRule.ACTION_PROXY
-        )
-        val processRule = RoutingRule(
+        val appRule = RoutingRule(
             type = RoutingRule.TYPE_PROCESS,
             value = "org.telegram.messenger",
-            action = RoutingRule.ACTION_DIRECT
+            action = RoutingRule.ACTION_PROXY
         )
 
-        val configJson = SingBoxConfigGenerator.generate(
+        // When no allowed apps are active (effectivePerAppProxy = false), traffic stays direct on local DNS
+        val directJson = SingBoxConfigGenerator.generate(
             profile = profile,
             routingMode = "RULE",
-            rules = listOf(domainRule, processRule),
+            rules = emptyList(),
             dnsLeakProtection = true,
             blockIpv6 = true,
-            serverIp = "1.2.3.4"
+            serverIp = "1.2.3.4",
+            effectivePerAppProxy = false
         )
+        val directRoot = JSONObject(directJson)
+        val directRoute = directRoot.getJSONObject("route")
+        assertEquals("direct", directRoute.getString("final"))
+        assertFalse(directRoute.has("rule_set"))
 
-        val root = JSONObject(configJson)
-        val route = root.getJSONObject("route")
-        assertEquals("direct", route.getString("final"))
+        val directRulesJson = directRoute.getJSONArray("rules").toString()
+        assertTrue(directRulesJson.contains("probe-in"))
+        assertFalse(directRulesJson.contains("package_name"))
+        assertTrue(directRulesJson.contains("\"ip_version\":6"))
+        assertEquals("local-dns", directRoot.getJSONObject("dns").getString("final"))
+        assertEquals("ipv4_only", directRoot.getJSONObject("dns").getString("strategy"))
 
-        val rulesJson = route.getJSONArray("rules").toString()
-        assertTrue(rulesJson.contains("probe-in"))
-        assertTrue(rulesJson.contains("domain_suffix"))
-        assertTrue(rulesJson.contains("instagram.com"))
-        assertFalse(rulesJson.contains("package_name"))
-        assertTrue(rulesJson.contains("\"ip_version\":6"))
-
-        val dns = root.getJSONObject("dns")
-        assertEquals("local-dns", dns.getString("final"))
-        assertEquals("ipv4_only", dns.getString("strategy"))
-        assertTrue(dns.getJSONArray("rules").toString().contains("remote-dns"))
+        // When Per-App allowlist is active (effectivePerAppProxy = true), TUN traffic routes through proxy + remote DoH
+        val perAppJson = SingBoxConfigGenerator.generate(
+            profile = profile,
+            routingMode = "RULE",
+            rules = listOf(appRule),
+            dnsLeakProtection = true,
+            blockIpv6 = true,
+            serverIp = "1.2.3.4",
+            effectivePerAppProxy = true
+        )
+        val perAppRoot = JSONObject(perAppJson)
+        assertEquals("proxy", perAppRoot.getJSONObject("route").getString("final"))
+        assertEquals("remote-dns", perAppRoot.getJSONObject("dns").getString("final"))
     }
 
     @Test
@@ -207,20 +213,20 @@ class ExampleRobolectricTest {
         assertEquals("9694e007769b9ab0", profile.sid)
 
         val rules = listOf(
-            RoutingRule(type = RoutingRule.TYPE_DOMAIN, value = "youtube.com", action = RoutingRule.ACTION_PROXY),
-            RoutingRule(type = RoutingRule.TYPE_GEOSITE, value = "category-ads-all", action = RoutingRule.ACTION_BLOCK)
+            RoutingRule(type = RoutingRule.TYPE_PROCESS, value = "com.google.android.youtube", action = RoutingRule.ACTION_PROXY)
         )
 
-        val ruleConfigJson = XrayConfigGenerator.generate(
+        val ruleDirectJson = XrayConfigGenerator.generate(
             profile = profile,
             routingMode = "RULE",
-            rules = rules,
+            rules = emptyList(),
             dnsLeakProtection = true,
             blockIpv6 = true,
             serverIp = "170.168.100.100",
-            hasGeoAssets = true
+            hasGeoAssets = false,
+            effectivePerAppProxy = false
         )
-        val ruleRoot = JSONObject(ruleConfigJson)
+        val ruleRoot = JSONObject(ruleDirectJson)
         val inbounds = ruleRoot.getJSONArray("inbounds")
         assertEquals("socks-in", inbounds.getJSONObject(0).getString("tag"))
         assertEquals(20808, inbounds.getJSONObject(0).getInt("port"))
@@ -244,8 +250,6 @@ class ExampleRobolectricTest {
         assertEquals("9694e007769b9ab0", stream.getJSONObject("realitySettings").getString("shortId"))
 
         val routingRules = ruleRoot.getJSONObject("routing").getJSONArray("rules")
-        assertTrue(routingRules.toString().contains("domain:youtube.com"))
-        assertTrue(routingRules.toString().contains("geosite:category-ads-all"))
         val hasIpv6Block = (0 until routingRules.length()).any { i ->
             val ipArr = routingRules.getJSONObject(i).optJSONArray("ip")
             ipArr != null && (0 until ipArr.length()).any { j -> ipArr.getString(j) == "::/0" } &&
@@ -253,6 +257,21 @@ class ExampleRobolectricTest {
         }
         assertTrue(hasIpv6Block)
         assertEquals("direct", routingRules.getJSONObject(routingRules.length() - 1).getString("outboundTag"))
+
+        val perAppConfigJson = XrayConfigGenerator.generate(
+            profile = profile,
+            routingMode = "RULE",
+            rules = rules,
+            dnsLeakProtection = true,
+            blockIpv6 = true,
+            serverIp = "170.168.100.100",
+            hasGeoAssets = false,
+            effectivePerAppProxy = true
+        )
+        val perAppRoot = JSONObject(perAppConfigJson)
+        assertEquals("proxy", perAppRoot.getJSONArray("outbounds").getJSONObject(0).getString("tag"))
+        val perAppRules = perAppRoot.getJSONObject("routing").getJSONArray("rules")
+        assertEquals("proxy", perAppRules.getJSONObject(perAppRules.length() - 1).getString("outboundTag"))
 
         val globalConfigJson = XrayConfigGenerator.generate(
             profile = profile,
@@ -331,31 +350,40 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `RulePresetEngine resolves domains cleanly and cleans up legacy app rules on toggle off`() = runTest {
+    fun `RulePresetEngine resolves installed Per-App rules and cleans up legacy non-app rules`() = runTest {
         val installed = setOf(
             "com.google.android.youtube",
             "app.revanced.android.youtube",
             "com.discord"
         )
         val ytSpecs = RulePresetEngine.resolveRules(RulePreset.YOUTUBE, installed)
-        assertTrue(ytSpecs.none { it.type == RoutingRule.TYPE_PROCESS })
-        assertTrue(ytSpecs.any { it.type == RoutingRule.TYPE_DOMAIN && it.value == "youtube.com" && it.action == RoutingRule.ACTION_PROXY })
+        assertEquals(
+            setOf("com.google.android.youtube", "app.revanced.android.youtube"),
+            ytSpecs.map { it.value }.toSet()
+        )
+        assertTrue(ytSpecs.all { it.type == RoutingRule.TYPE_PROCESS && it.action == RoutingRule.ACTION_PROXY })
 
         assertFalse(RulePresetEngine.isActive(RulePreset.YOUTUBE, emptyList()))
 
         for (spec in ytSpecs) {
             ruleRepo.insertRuleWithNormalization(spec.type, spec.value, spec.action)
         }
-        // Simulate legacy TYPE_PROCESS rule from older app version
-        ruleRepo.insertRuleWithNormalization(RoutingRule.TYPE_PROCESS, "com.google.android.youtube", RoutingRule.ACTION_PROXY)
+        // Simulate legacy domain & block rules from older app versions
+        ruleRepo.insertRuleWithNormalization(RoutingRule.TYPE_DOMAIN, "youtube.com", RoutingRule.ACTION_PROXY)
+        ruleRepo.insertRuleWithNormalization(RoutingRule.TYPE_GEOSITE, "category-ads-all", RoutingRule.ACTION_BLOCK)
 
-        val storedAfterOn = database.routingRuleDao().getAllRules()
-        assertTrue(RulePresetEngine.isActive(RulePreset.YOUTUBE, storedAfterOn))
-        assertFalse(RulePresetEngine.isActive(RulePreset.DISCORD, storedAfterOn))
-        assertFalse(RulePresetEngine.isActive(RulePreset.GEMINI_GOOGLE, storedAfterOn))
+        // Startup cleanup purges non-app rules while keeping TYPE_PROCESS PROXY rules intact
+        ruleRepo.cleanupLegacyNonAppRules()
 
-        // Toggle off deletes domain rules AND legacy app rules for the preset
-        val toDelete = storedAfterOn.filter { RulePresetEngine.matchesPresetRule(RulePreset.YOUTUBE, it) }
+        val storedAfterCleanup = database.routingRuleDao().getAllRules()
+        assertEquals(2, storedAfterCleanup.size)
+        assertTrue(storedAfterCleanup.all { it.type == RoutingRule.TYPE_PROCESS && it.action == RoutingRule.ACTION_PROXY })
+        assertTrue(RulePresetEngine.isActive(RulePreset.YOUTUBE, storedAfterCleanup))
+        assertFalse(RulePresetEngine.isActive(RulePreset.DISCORD, storedAfterCleanup))
+        assertFalse(RulePresetEngine.isActive(RulePreset.GEMINI_GOOGLE, storedAfterCleanup))
+
+        // Toggle off deletes only matching app rules for the preset
+        val toDelete = storedAfterCleanup.filter { RulePresetEngine.matchesPresetRule(RulePreset.YOUTUBE, it) }
         for (rule in toDelete) {
             ruleRepo.deleteRule(rule)
         }
@@ -363,15 +391,9 @@ class ExampleRobolectricTest {
         assertFalse(RulePresetEngine.isActive(RulePreset.YOUTUBE, storedAfterOff))
         assertTrue(storedAfterOff.isEmpty())
 
-        // When ChatGPT app is NOT installed on device, AI_SERVICES resolves domains only (no phantom package)
+        // When ChatGPT app is NOT installed on device, AI_SERVICES returns empty list
         val aiSpecs = RulePresetEngine.resolveRules(RulePreset.AI_SERVICES, installed)
-        assertFalse(aiSpecs.any { it.type == RoutingRule.TYPE_PROCESS })
-        assertTrue(aiSpecs.any { it.type == RoutingRule.TYPE_DOMAIN && it.value == "chatgpt.com" })
-        for (spec in aiSpecs) {
-            ruleRepo.insertRuleWithNormalization(spec.type, spec.value, spec.action)
-        }
-        val aiStored = database.routingRuleDao().getAllRules()
-        assertTrue(RulePresetEngine.isActive(RulePreset.AI_SERVICES, aiStored))
+        assertTrue(aiSpecs.isEmpty())
     }
 
     @Test

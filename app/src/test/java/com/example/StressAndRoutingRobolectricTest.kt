@@ -91,20 +91,14 @@ class StressAndRoutingRobolectricTest {
     }
 
     @Test
-    fun configMatrixStressTest_allTransportsSecuritiesModesAndEdgeRules() {
+    fun configMatrixStressTest_allTransportsSecuritiesModesAndPerAppRouting() {
         val transports = listOf("tcp", "xhttp", "splithttp", "ws", "grpc", "httpupgrade")
         val securities = listOf("reality", "tls", "none")
         val modes = listOf("GLOBAL", "RULE")
 
-        val complexRules = listOf(
-            RoutingRule(id = 1, type = RoutingRule.TYPE_GEOIP, value = "ru", action = RoutingRule.ACTION_DIRECT),
-            RoutingRule(id = 2, type = RoutingRule.TYPE_GEOSITE, value = "youtube", action = RoutingRule.ACTION_PROXY),
-            RoutingRule(id = 3, type = RoutingRule.TYPE_DOMAIN, value = "185.60.216.0/22", action = RoutingRule.ACTION_PROXY),
-            RoutingRule(id = 4, type = RoutingRule.TYPE_DOMAIN, value = "8.8.4.4", action = RoutingRule.ACTION_DIRECT),
-            RoutingRule(id = 5, type = RoutingRule.TYPE_DOMAIN, value = "ads.youtube.com", action = RoutingRule.ACTION_BLOCK),
-            RoutingRule(id = 6, type = RoutingRule.TYPE_DOMAIN, value = "youtube.com", action = RoutingRule.ACTION_PROXY),
-            RoutingRule(id = 7, type = RoutingRule.TYPE_GEOSITE, value = "category-ads-all", action = RoutingRule.ACTION_BLOCK),
-            RoutingRule(id = 8, type = RoutingRule.TYPE_PROCESS, value = "com.nonexistent.app", action = RoutingRule.ACTION_PROXY)
+        val appRules = listOf(
+            RoutingRule(id = 1, type = RoutingRule.TYPE_PROCESS, value = "com.google.android.apps.bard", action = RoutingRule.ACTION_PROXY),
+            RoutingRule(id = 2, type = RoutingRule.TYPE_PROCESS, value = "org.telegram.messenger", action = RoutingRule.ACTION_PROXY)
         )
 
         var totalConfigsChecked = 0
@@ -132,16 +126,18 @@ class StressAndRoutingRobolectricTest {
                                 extra = if (transport == "xhttp") "{\"noGRPCHeader\":true}" else "invalid-json-ignored"
                             )
 
+                            val expectedOutbound = if (mode == "GLOBAL" || effectivePerApp) "proxy" else "direct"
+
                             if (transport == "xhttp" || transport == "splithttp") {
                                 val json = JSONObject(
                                     XrayConfigGenerator.generate(
                                         profile = profile,
                                         routingMode = mode,
-                                        rules = complexRules,
+                                        rules = appRules,
                                         dnsLeakProtection = true,
                                         blockIpv6 = blockIpv6,
                                         serverIp = "203.0.113.10",
-                                        hasGeoAssets = true,
+                                        hasGeoAssets = false,
                                         effectivePerAppProxy = effectivePerApp
                                     )
                                 )
@@ -151,12 +147,12 @@ class StressAndRoutingRobolectricTest {
                                 assertTrue(json.has("routing"))
 
                                 val routingRules = json.getJSONObject("routing").getJSONArray("rules")
-                                val serializedRules = routingRules.toString()
-                                val dnsSerialized = json.getJSONObject("dns").toString()
-
-                                // IP/CIDR entries must NOT pollute DNS domain rules
-                                assertFalse("CIDR must not appear in Xray DNS domains", dnsSerialized.contains("185.60.216.0"))
-                                assertFalse("IP must not appear in Xray DNS domains", dnsSerialized.contains("8.8.4.4"))
+                                val lastRule = routingRules.getJSONObject(routingRules.length() - 1)
+                                assertEquals(expectedOutbound, lastRule.getString("outboundTag"))
+                                assertEquals(
+                                    expectedOutbound,
+                                    json.getJSONArray("outbounds").getJSONObject(0).getString("tag")
+                                )
 
                                 val dumpDir = System.getProperty("vlessok.dumpConfigsDir") ?: System.getenv("VLESSOK_DUMP_CONFIGS_DIR")
                                 if (!dumpDir.isNullOrBlank()) {
@@ -164,37 +160,12 @@ class StressAndRoutingRobolectricTest {
                                     java.io.File(dir, "xray_${transport}_${security}_${mode}_perapp${effectivePerApp}_ipv6${blockIpv6}.json")
                                         .writeText(json.toString(2))
                                 }
-
-                                if (mode == "RULE") {
-                                    val allXrayIps = (0 until routingRules.length()).flatMap { idx ->
-                                        val arr = routingRules.getJSONObject(idx).optJSONArray("ip")
-                                        if (arr != null) (0 until arr.length()).map { arr.getString(it) } else emptyList()
-                                    }
-                                    assertTrue("Expected 185.60.216.0/22 in Xray IP rules", allXrayIps.contains("185.60.216.0/22"))
-                                    assertTrue("Expected 8.8.4.4/32 in Xray IP rules", allXrayIps.contains("8.8.4.4/32"))
-
-                                    // Precedence: BLOCK domain (ads.youtube.com) must come before PROXY domain (youtube.com)
-                                    val idxAdsBlock = serializedRules.indexOf("domain:ads.youtube.com")
-                                    val idxYtProxy = serializedRules.indexOf("domain:youtube.com")
-                                    val idxGeositeYt = serializedRules.indexOf("geosite:youtube")
-                                    val idxGeoipRu = serializedRules.indexOf("geoip:ru")
-                                    assertTrue(idxAdsBlock in 0 until idxYtProxy)
-                                    assertTrue(idxYtProxy in 0 until idxGeositeYt)
-                                    assertTrue(idxGeositeYt in 0 until idxGeoipRu)
-
-                                    // Fallback outbound must match effectivePerAppProxy (not phantom uninstalled app rules!)
-                                    val lastRule = routingRules.getJSONObject(routingRules.length() - 1)
-                                    assertEquals(if (effectivePerApp) "proxy" else "direct", lastRule.getString("outboundTag"))
-                                } else {
-                                    val lastRule = routingRules.getJSONObject(routingRules.length() - 1)
-                                    assertEquals("proxy", lastRule.getString("outboundTag"))
-                                }
                             } else {
                                 val json = JSONObject(
                                     SingBoxConfigGenerator.generate(
                                         profile = profile,
                                         routingMode = mode,
-                                        rules = complexRules,
+                                        rules = appRules,
                                         dnsLeakProtection = true,
                                         blockIpv6 = blockIpv6,
                                         serverIp = "203.0.113.10",
@@ -206,41 +177,19 @@ class StressAndRoutingRobolectricTest {
                                 assertTrue(json.has("outbounds"))
                                 assertTrue(json.has("route"))
 
+                                val route = json.getJSONObject("route")
+                                assertFalse("Pure Per-App sing-box must never emit remote rule_set", route.has("rule_set"))
+                                assertEquals(expectedOutbound, route.getString("final"))
+                                assertEquals(
+                                    if (expectedOutbound == "proxy") "remote-dns" else "local-dns",
+                                    json.getJSONObject("dns").getString("final")
+                                )
+
                                 val dumpDir = System.getProperty("vlessok.dumpConfigsDir") ?: System.getenv("VLESSOK_DUMP_CONFIGS_DIR")
                                 if (!dumpDir.isNullOrBlank()) {
                                     val dir = java.io.File(dumpDir, "singbox").apply { mkdirs() }
                                     java.io.File(dir, "sb_${transport}_${security}_${mode}_perapp${effectivePerApp}_ipv6${blockIpv6}.json")
                                         .writeText(json.toString(2))
-                                }
-
-                                val route = json.getJSONObject("route")
-                                val routeRulesArr = route.getJSONArray("rules")
-                                val routeRulesStr = routeRulesArr.toString()
-                                val dnsStr = json.getJSONObject("dns").toString()
-
-                                assertFalse("CIDR must not appear in sing-box DNS domain_suffix", dnsStr.contains("185.60.216.0"))
-                                assertFalse("IP must not appear in sing-box DNS domain_suffix", dnsStr.contains("8.8.4.4"))
-
-                                if (mode == "RULE") {
-                                    val allSbCidrs = (0 until routeRulesArr.length()).flatMap { idx ->
-                                        val arr = routeRulesArr.getJSONObject(idx).optJSONArray("ip_cidr")
-                                        if (arr != null) (0 until arr.length()).map { arr.getString(it) } else emptyList()
-                                    }
-                                    assertTrue("Expected 185.60.216.0/22 in sing-box ip_cidr rules", allSbCidrs.contains("185.60.216.0/22"))
-                                    assertTrue("Expected 8.8.4.4/32 in sing-box ip_cidr rules", allSbCidrs.contains("8.8.4.4/32"))
-
-                                    val idxAdsBlock = routeRulesStr.indexOf("ads.youtube.com")
-                                    val idxYtProxy = routeRulesStr.indexOf("\"youtube.com\"")
-                                    val idxGeositeYt = routeRulesStr.indexOf("geosite-youtube")
-                                    val idxGeoipRu = routeRulesStr.indexOf("geoip-ru")
-                                    assertTrue(idxAdsBlock in 0 until idxYtProxy)
-                                    assertTrue(idxYtProxy in 0 until idxGeositeYt)
-                                    assertTrue(idxGeositeYt in 0 until idxGeoipRu)
-
-                                    assertEquals(if (effectivePerApp) "proxy" else "direct", route.getString("final"))
-                                } else {
-                                    assertEquals("proxy", route.getString("final"))
-                                    assertFalse(route.has("rule_set"))
                                 }
                             }
                             totalConfigsChecked++
@@ -287,11 +236,11 @@ class StressAndRoutingRobolectricTest {
                     SingBoxConfigGenerator.generate(
                         profile = hy2Profile,
                         routingMode = mode,
-                        rules = complexRules,
+                        rules = appRules,
                         dnsLeakProtection = true,
                         blockIpv6 = true,
                         serverIp = "203.0.113.55",
-                        effectivePerAppProxy = false
+                        effectivePerAppProxy = true
                     )
                 )
                 val outbounds = json.getJSONArray("outbounds")
@@ -379,12 +328,12 @@ class StressAndRoutingRobolectricTest {
 
     @Test
     @Config(sdk = [34], qualifiers = "w411dp-h891dp")
-    fun rulesScreen_showsGlobalModeWarningAddsVpnAndOptionalBlockRules() {
+    fun rulesScreen_showsGlobalModeWarningAndTogglesPerAppRows() {
         viewModel.setRoutingMode("GLOBAL")
         awaitCondition { viewModel.routingMode.value == "GLOBAL" }
 
         runBlocking {
-            ruleRepo.insertRuleWithNormalization(RoutingRule.TYPE_DOMAIN, "example.org", RoutingRule.ACTION_PROXY)
+            ruleRepo.insertRuleWithNormalization(RoutingRule.TYPE_PROCESS, "com.google.android.apps.bard", RoutingRule.ACTION_PROXY)
         }
 
         composeTestRule.setContent {
@@ -398,39 +347,45 @@ class StressAndRoutingRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        // Blank rule input disables the Add button
-        composeTestRule.onNodeWithTag("add_rule_button").assertIsNotEnabled()
-
-        // GLOBAL mode warning banner is shown and quick-switch button switches to RULE
+        // GLOBAL mode warning banner is shown and quick-switch button switches to RULE ("Приложения")
         composeTestRule.onNodeWithTag("global_mode_rules_warning").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("switch_to_rule_mode_button").performClick()
+        composeTestRule.onNodeWithTag("switch_to_rule_mode_button").assertHeightIsAtLeast(48.dp).performClick()
         awaitCondition { viewModel.routingMode.value == "RULE" }
 
-        // Default add routes domain through VPN without extra action selector
-        composeTestRule.onNodeWithTag("rule_value_input").performTextInput("claude.ai")
-        composeTestRule.onNodeWithTag("add_rule_button").assertIsEnabled().performClick()
-        awaitCondition {
-            viewModel.routingRules.value.any { it.value == "claude.ai" && it.action == RoutingRule.ACTION_PROXY }
-        }
-
-        // Optional Block chip switches add action to ACTION_BLOCK
-        composeTestRule.onNodeWithTag("rule_block_toggle").performClick()
-        composeTestRule.onNodeWithTag("rule_value_input").performTextInput("ads.example.com")
-        composeTestRule.onNodeWithTag("add_rule_button").assertIsEnabled().performClick()
-        awaitCondition {
-            viewModel.routingRules.value.any { it.value == "ads.example.com" && it.action == RoutingRule.ACTION_BLOCK }
-        }
+        // Preset strip & Gemini app row with companion badge are visible
+        composeTestRule.onNodeWithTag("app_presets_row").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("app_row_com.google.android.apps.bard").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("app_switch_com.google.android.apps.bard").performClick()
+        awaitCondition { viewModel.routingRules.value.isEmpty() }
     }
 
     @Test
-    fun geminiPreset_generatesValidDoHAndProxyRulesInBothCores() {
+    fun geminiPreset_resolvesGeminiAppWithCompanionsAndRoutesProxyDoHInBothCores() {
+        val installed = setOf(
+            "com.google.android.apps.bard",
+            "com.google.android.googlequicksearchbox",
+            "com.google.android.gms",
+            "com.google.android.gsf",
+            "com.google.android.webview"
+        )
         val geminiRules = com.example.data.RulePresetEngine.resolveRules(
             com.example.data.RulePreset.GEMINI_GOOGLE,
-            setOf("com.google.android.apps.bard")
+            installed
         ).mapIndexed { idx, spec ->
             RoutingRule(id = (idx + 1).toLong(), type = spec.type, value = spec.value, action = spec.action)
         }
-        assertTrue(geminiRules.none { it.type == RoutingRule.TYPE_PROCESS })
+        assertEquals(listOf("com.google.android.apps.bard"), geminiRules.map { it.value })
+        assertTrue(geminiRules.all { it.type == RoutingRule.TYPE_PROCESS && it.action == RoutingRule.ACTION_PROXY })
+
+        val expanded = com.example.data.AppDependencyResolver.expandAllowedPackages(
+            selectedPackages = geminiRules.map { it.value },
+            isInstalled = { it in installed }
+        )
+        assertTrue(expanded.allPackages.contains("com.google.android.apps.bard"))
+        assertTrue(expanded.companionPackages.contains("com.google.android.googlequicksearchbox"))
+        assertTrue(expanded.companionPackages.contains("com.google.android.gms"))
+        assertTrue(expanded.companionPackages.contains("com.google.android.gsf"))
+        assertTrue(expanded.companionPackages.contains("com.google.android.webview"))
 
         val xhttpProfile = VlessProfile.createSecure(
             name = "Gemini-XHTTP",
@@ -453,16 +408,19 @@ class StressAndRoutingRobolectricTest {
                 blockIpv6 = true,
                 serverIp = "203.0.113.20",
                 hasGeoAssets = false,
-                effectivePerAppProxy = false,
+                effectivePerAppProxy = true,
                 localDnsIp = "192.168.1.1"
             )
         )
-        val xrayDns = xrayJson.getJSONObject("dns").toString()
+        val xrayDns = xrayJson.getJSONObject("dns")
+        val xrayServers = xrayDns.getJSONArray("servers")
+        val hasProxyDoH = (0 until xrayServers.length()).any { idx ->
+            xrayServers.optJSONObject(idx)?.optString("address") == "https://1.1.1.1/dns-query"
+        }
         val xrayRouting = xrayJson.getJSONObject("routing").getJSONArray("rules")
-        assertTrue(xrayDns.contains("domain:robinfrontend-pa.googleapis.com"))
-        assertTrue(xrayDns.contains("domain:gemini.google.com"))
-        assertTrue(xrayRouting.toString().contains("domain:robinfrontend-pa.googleapis.com"))
-        assertEquals("direct", xrayRouting.getJSONObject(xrayRouting.length() - 1).getString("outboundTag"))
+        assertEquals("dns-remote", xrayDns.getString("tag"))
+        assertTrue("Expected remote DoH server in Xray DNS config", hasProxyDoH)
+        assertEquals("proxy", xrayRouting.getJSONObject(xrayRouting.length() - 1).getString("outboundTag"))
 
         val tcpProfile = VlessProfile.createSecure(
             name = "Gemini-TCP",
@@ -483,16 +441,14 @@ class StressAndRoutingRobolectricTest {
                 dnsLeakProtection = true,
                 blockIpv6 = true,
                 serverIp = "203.0.113.20",
-                effectivePerAppProxy = false,
+                effectivePerAppProxy = true,
                 localDnsIp = "192.168.1.1"
             )
         )
-        val sbDns = sbJson.getJSONObject("dns").toString()
+        val sbDns = sbJson.getJSONObject("dns")
         val sbRoute = sbJson.getJSONObject("route")
-        assertTrue(sbDns.contains("robinfrontend-pa.googleapis.com"))
-        assertTrue(sbDns.contains("remote-dns"))
-        assertTrue(sbRoute.getJSONArray("rules").toString().contains("robinfrontend-pa.googleapis.com"))
-        assertEquals("direct", sbRoute.getString("final"))
+        assertEquals("remote-dns", sbDns.getString("final"))
+        assertEquals("proxy", sbRoute.getString("final"))
     }
 
     @Test
@@ -707,13 +663,17 @@ class StressAndRoutingRobolectricTest {
     @Test
     fun pingAndTelegramRoutingFixes_arePresentAndValidForBothCores() {
         val tgPreset = com.example.data.RulePreset.TELEGRAM
-        assertTrue(tgPreset.domains.contains("149.154.160.0/20"))
-        assertTrue(tgPreset.domains.contains("91.108.56.0/22"))
-        assertTrue(tgPreset.domains.contains("91.108.4.0/22"))
+        assertTrue(tgPreset.candidatePackages.contains("org.telegram.messenger"))
+        assertTrue(tgPreset.candidatePackages.contains("org.telegram.messenger.web"))
+        assertTrue(tgPreset.candidatePackages.contains("org.thunderdog.challegram"))
 
-        val tgRules = com.example.data.RulePresetEngine.resolveRules(tgPreset, emptySet()).mapIndexed { idx, spec ->
+        val tgRules = com.example.data.RulePresetEngine.resolveRules(
+            tgPreset,
+            setOf("org.telegram.messenger")
+        ).mapIndexed { idx, spec ->
             RoutingRule(id = (idx + 1).toLong(), type = spec.type, value = spec.value, action = spec.action)
         }
+        assertEquals(listOf("org.telegram.messenger"), tgRules.map { it.value })
 
         val domainVlessProfile = VlessProfile.createSecure(
             name = "TG-XHTTP",
@@ -736,7 +696,7 @@ class StressAndRoutingRobolectricTest {
                 blockIpv6 = true,
                 serverIp = "203.0.113.20",
                 hasGeoAssets = false,
-                effectivePerAppProxy = false,
+                effectivePerAppProxy = true,
                 localDnsIp = "192.168.1.1"
             )
         )
@@ -753,13 +713,7 @@ class StressAndRoutingRobolectricTest {
         val xrayDns = xrayJson.getJSONObject("dns")
         assertEquals("203.0.113.20", xrayDns.getJSONObject("hosts").getString("vpn.example.com"))
         assertTrue(xrayDns.getJSONArray("servers").toString().contains("192.168.1.1"))
-        assertFalse("Telegram DC CIDR must not be in Xray DNS domains", xrayDns.toString().contains("149.154.160.0"))
-        val xrayIps = (0 until xrayRules.length()).flatMap { idx ->
-            val arr = xrayRules.getJSONObject(idx).optJSONArray("ip")
-            if (arr != null) (0 until arr.length()).map { arr.getString(it) } else emptyList()
-        }
-        assertTrue("Telegram DC CIDR must be in Xray routing rules", xrayIps.contains("149.154.160.0/20"))
-        assertTrue("Telegram DC CIDR 91.108.56.0/22 must be in Xray routing rules", xrayIps.contains("91.108.56.0/22"))
+        assertEquals("proxy", xrayRules.getJSONObject(xrayRules.length() - 1).getString("outboundTag"))
 
         val domainTcpProfile = VlessProfile.createSecure(
             name = "TG-TCP",
@@ -780,7 +734,7 @@ class StressAndRoutingRobolectricTest {
                 dnsLeakProtection = true,
                 blockIpv6 = true,
                 serverIp = "203.0.113.20",
-                effectivePerAppProxy = false,
+                effectivePerAppProxy = true,
                 localDnsIp = "192.168.1.1"
             )
         )
@@ -796,28 +750,12 @@ class StressAndRoutingRobolectricTest {
         assertNotNull(ipv6Rule)
         assertEquals("reject", ipv6Rule!!.getString("action"))
 
-        // 3) proxy outbound uses hosts-dns and local-dns uses custom localDnsIp
+        // 3) proxy outbound uses hosts-dns, local-dns uses custom localDnsIp, and final routes through proxy
         val sbProxyOut = sbJson.getJSONArray("outbounds").getJSONObject(0)
         assertEquals("hosts-dns", sbProxyOut.getString("domain_resolver"))
         val sbDnsStr = sbJson.getJSONObject("dns").toString()
         assertTrue(sbDnsStr.contains("192.168.1.1"))
-        assertFalse("Telegram DC CIDR must not be in sing-box DNS", sbDnsStr.contains("149.154.160.0"))
-        val sbCidrs = (0 until sbRules.length()).flatMap { idx ->
-            val arr = sbRules.getJSONObject(idx).optJSONArray("ip_cidr")
-            if (arr != null) (0 until arr.length()).map { arr.getString(it) } else emptyList()
-        }
-        assertTrue("Telegram DC CIDR must be in sing-box route rules", sbCidrs.contains("149.154.160.0/20"))
-        assertTrue("Telegram DC CIDR 91.108.56.0/22 must be in sing-box route rules", sbCidrs.contains("91.108.56.0/22"))
-
-        val dumpDir = System.getProperty("vlessok.dumpConfigsDir") ?: System.getenv("VLESSOK_DUMP_CONFIGS_DIR")
-        if (!dumpDir.isNullOrBlank()) {
-            java.io.File(dumpDir, "xray").apply { mkdirs() }
-                .resolve("xray_telegram_preset_localdns.json")
-                .writeText(xrayJson.toString(2))
-            java.io.File(dumpDir, "singbox").apply { mkdirs() }
-                .resolve("sb_telegram_preset_localdns.json")
-                .writeText(sbJson.toString(2))
-        }
+        assertEquals("proxy", sbJson.getJSONObject("route").getString("final"))
     }
 
     @Test
@@ -1057,63 +995,159 @@ class StressAndRoutingRobolectricTest {
 
     @Test
     @Config(sdk = [34], qualifiers = "w411dp-h891dp")
-    fun rulesScreen_filtersByCategoryTabsAndSearchQuery() {
-        val insertedRules = runBlocking {
-            ruleRepo.insertRuleWithNormalization(RoutingRule.TYPE_PROCESS, "org.telegram.messenger", RoutingRule.ACTION_PROXY)
-            ruleRepo.insertRuleWithNormalization(RoutingRule.TYPE_DOMAIN, "youtube.com", RoutingRule.ACTION_PROXY)
-            ruleRepo.insertRuleWithNormalization(RoutingRule.TYPE_DOMAIN, "185.60.216.0/22", RoutingRule.ACTION_PROXY)
-            ruleRepo.insertRuleWithNormalization(RoutingRule.TYPE_GEOIP, "us", RoutingRule.ACTION_PROXY)
-            ruleRepo.getAllRules()
-        }
-        assertEquals(4, insertedRules.size)
+    fun rulesScreen_filtersInstalledAppsByChipsAndSearchQuery() {
+        val sampleApps = listOf(
+            com.example.data.InstalledApp("org.telegram.messenger", "Telegram", null, isSystemApp = false, currentAction = RoutingRule.ACTION_PROXY),
+            com.example.data.InstalledApp("com.google.android.apps.bard", "Gemini", null, isSystemApp = true, currentAction = RoutingRule.ACTION_PROXY),
+            com.example.data.InstalledApp("com.android.chrome", "Chrome", null, isSystemApp = true, currentAction = null),
+            com.example.data.InstalledApp("com.spotify.music", "Spotify", null, isSystemApp = false, currentAction = null)
+        )
 
-        // Pure helper classification checks
+        // Pure helper filtering & pinning checks
+        val allPinned = com.example.ui.screens.filterInstalledApps(sampleApps, com.example.ui.screens.AppListFilter.ALL, "")
         assertEquals(
-            com.example.ui.screens.RuleCategoryFilter.APPS,
-            com.example.ui.screens.classifyRuleCategory(insertedRules.first { it.value == "org.telegram.messenger" })
+            listOf("com.google.android.apps.bard", "org.telegram.messenger", "com.android.chrome", "com.spotify.music"),
+            allPinned.map { it.packageName }
         )
-        assertEquals(
-            com.example.ui.screens.RuleCategoryFilter.DOMAINS,
-            com.example.ui.screens.classifyRuleCategory(insertedRules.first { it.value == "youtube.com" })
-        )
-        assertEquals(
-            com.example.ui.screens.RuleCategoryFilter.IP,
-            com.example.ui.screens.classifyRuleCategory(insertedRules.first { it.value == "185.60.216.0/22" })
-        )
-        assertEquals(
-            com.example.ui.screens.RuleCategoryFilter.IP,
-            com.example.ui.screens.classifyRuleCategory(insertedRules.first { it.type == RoutingRule.TYPE_GEOIP })
-        )
+        val proxyOnly = com.example.ui.screens.filterInstalledApps(sampleApps, com.example.ui.screens.AppListFilter.PROXY, "")
+        assertEquals(2, proxyOnly.size)
+        val userOnly = com.example.ui.screens.filterInstalledApps(sampleApps, com.example.ui.screens.AppListFilter.USER, "")
+        assertEquals(setOf("org.telegram.messenger", "com.spotify.music"), userOnly.map { it.packageName }.toSet())
+        // Active search always finds system apps (e.g. Gemini) even when USER filter is selected
+        val searchGemini = com.example.ui.screens.filterInstalledApps(sampleApps, com.example.ui.screens.AppListFilter.USER, "bard")
+        assertEquals(listOf("com.google.android.apps.bard"), searchGemini.map { it.packageName })
+
+        runBlocking {
+            ruleRepo.insertRuleWithNormalization(RoutingRule.TYPE_PROCESS, "org.telegram.messenger", RoutingRule.ACTION_PROXY)
+            ruleRepo.insertRuleWithNormalization(RoutingRule.TYPE_PROCESS, "com.google.android.apps.bard", RoutingRule.ACTION_PROXY)
+        }
 
         composeTestRule.setContent {
             MyApplicationTheme {
                 RulesScreen(viewModel = viewModel)
             }
         }
-        awaitCondition { viewModel.routingRules.value.size == 4 }
+        awaitCondition { viewModel.routingRules.value.size == 2 }
         composeTestRule.waitForIdle()
 
-        // Filter by IP tab: CIDR + GEOIP visible, domain & app hidden
-        composeTestRule.onNodeWithTag("rules_filter_ip").performClick()
+        // Filter by "В VPN" chip: both selected apps visible
+        composeTestRule.onNodeWithTag("apps_filter_proxy").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("185.60.216.0/22").assertIsDisplayed()
-        composeTestRule.onNodeWithText("youtube.com").assertDoesNotExist()
-        composeTestRule.onNodeWithText("org.telegram.messenger").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("app_row_org.telegram.messenger").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("app_row_com.google.android.apps.bard").assertIsDisplayed()
 
-        // Filter by Apps tab: Telegram package visible, domain hidden
-        composeTestRule.onNodeWithTag("rules_filter_apps").performClick()
+        // Search by package substring finds Gemini and hides Telegram
+        composeTestRule.onNodeWithTag("app_search_input").performTextInput("bard")
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("org.telegram.messenger").assertIsDisplayed()
-        composeTestRule.onNodeWithText("185.60.216.0/22").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("app_row_com.google.android.apps.bard").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("app_row_org.telegram.messenger").assertDoesNotExist()
 
-        // Open search and type unmatched query -> shows empty filter state and reset button
-        composeTestRule.onNodeWithTag("rules_search_toggle").performClick()
-        composeTestRule.onNodeWithTag("rules_search_input").performTextInput("nonexistent-host")
+        // Unmatched query -> shows empty filter state and reset button restores full list
+        composeTestRule.onNodeWithTag("app_search_input").performTextReplacement("nonexistent-app-xyz")
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("rules_empty_filter_state").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("reset_rules_filter_button").performClick()
+        composeTestRule.onNodeWithTag("apps_empty_state").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("reset_apps_filter_button").assertHeightIsAtLeast(48.dp).performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("youtube.com").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("app_row_org.telegram.messenger").assertIsDisplayed()
+    }
+
+    @Test
+    fun appTelemetry_batchesLogsFlushesUrgentErrorsAndRedactsPayloads() {
+        val events = mutableListOf<Pair<String, String>>()
+        val errors = mutableListOf<Triple<String, String, Throwable?>>()
+        val env = mutableMapOf<String, String>()
+        var flushCount = 0
+
+        val testSink = object : com.example.telemetry.AppTelemetry.TelemetrySink {
+            override fun reportEvent(name: String, payloadJson: String) {
+                events.add(name to payloadJson)
+            }
+
+            override fun reportError(groupIdentifier: String, message: String, throwable: Throwable?) {
+                errors.add(Triple(groupIdentifier, message, throwable))
+            }
+
+            override fun putEnvironment(key: String, value: String) {
+                env[key] = value
+            }
+
+            override fun flushBuffer() {
+                flushCount++
+            }
+        }
+
+        try {
+            // No-op before sink is installed
+            com.example.telemetry.AppTelemetry.resetForTest()
+            assertFalse(com.example.telemetry.AppTelemetry.isEnabled)
+            com.example.telemetry.AppTelemetry.trackEvent("ignored_event", mapOf("k" to "v"))
+            assertTrue(events.isEmpty())
+
+            // Install mock sink to verify end-to-end batching, redaction, and error enrichment
+            com.example.telemetry.AppTelemetry.installTestSink(testSink)
+            assertTrue(com.example.telemetry.AppTelemetry.isEnabled)
+
+            com.example.telemetry.AppTelemetry.updateVpnEnvironment(
+                state = "CONNECTED",
+                routingMode = "RULE",
+                coreEngine = "xray",
+                protocol = "vless",
+                selectedAppsCount = 3,
+                activeMtu = 1420
+            )
+            assertEquals("CONNECTED", env["vpn_state"])
+            assertEquals("RULE", env["routing_mode"])
+            assertEquals("3", env["selected_apps_count"])
+
+            // 19 normal lines stay buffered; 20th line triggers threshold batch flush
+            repeat(com.example.telemetry.AppTelemetry.BATCH_FLUSH_THRESHOLD - 1) { idx ->
+                com.example.telemetry.AppTelemetry.recordLogLine("12:00:$idx [VPN] Heartbeat line #$idx")
+            }
+            assertTrue(events.none { it.first == "diagnostic_log_batch" })
+
+            // Noisy Core accepted line must NOT trigger threshold flush
+            com.example.telemetry.AppTelemetry.recordLogLine("12:00:59 [Core] INFO inbound/mixed[mixed-in]: accepted tcp:1.2.3.4:443")
+            assertTrue(events.none { it.first == "diagnostic_log_batch" })
+
+            // 20th meaningful line triggers threshold batch
+            com.example.telemetry.AppTelemetry.recordLogLine("12:01:00 [VPN] Connected IP сервера vpn.myserver.net -> 203.0.113.99")
+            val thresholdBatch = events.lastOrNull { it.first == "diagnostic_log_batch" }
+            assertNotNull(thresholdBatch)
+            val batchJson = JSONObject(thresholdBatch!!.second)
+            assertEquals("threshold", batchJson.getString("trigger"))
+            assertEquals(com.example.telemetry.AppTelemetry.BATCH_FLUSH_THRESHOLD, batchJson.getInt("line_count"))
+            assertFalse("Server IP must be redacted in log batch", batchJson.getString("lines").contains("203.0.113.99"))
+            assertFalse("Server host must be redacted in log batch", batchJson.getString("lines").contains("vpn.myserver.net"))
+
+            // Urgent error line flushes immediately without waiting for threshold
+            com.example.telemetry.AppTelemetry.recordLogLine("12:01:05 [Core] REALITY: processed invalid connection")
+            val urgentBatch = events.lastOrNull { it.first == "diagnostic_log_batch" }
+            assertNotNull(urgentBatch)
+            assertEquals("urgent_error", JSONObject(urgentBatch!!.second).getString("trigger"))
+
+            // trackError reports diagnostic_error with redacted log tail, calls reportError, and flushes buffer
+            val boom = IllegalStateException("Failed for vless://a5b4c3d2-1111-2222-3333-44445555ab89@198.51.100.7:443?pbk=superSecretPbk123456")
+            com.example.telemetry.AppTelemetry.trackError(
+                groupId = "vpn_connect_failure_tun",
+                message = "TUN failed on 198.51.100.7",
+                throwable = boom,
+                extras = mapOf("core" to "xray"),
+                recentLogs = listOf("12:01:06 [VPN] ОШИБКА подключения к 198.51.100.7")
+            )
+            val errorEvent = events.lastOrNull { it.first == "diagnostic_error" }
+            assertNotNull(errorEvent)
+            val errJson = JSONObject(errorEvent!!.second)
+            assertEquals("vpn_connect_failure_tun", errJson.getString("error_group"))
+            assertFalse(errJson.toString().contains("198.51.100.7"))
+            assertFalse(errJson.toString().contains("a5b4c3d2-1111-2222-3333-44445555ab89"))
+            assertFalse(errJson.toString().contains("superSecretPbk123456"))
+            assertTrue(errJson.getString("log_tail").contains("ОШИБКА"))
+            assertEquals(1, errors.size)
+            assertEquals("vpn_connect_failure_tun", errors[0].first)
+            assertTrue(flushCount > 0)
+        } finally {
+            com.example.telemetry.AppTelemetry.resetForTest()
+        }
     }
 
     @Test
@@ -1203,6 +1237,8 @@ class StressAndRoutingRobolectricTest {
         // Switch to Settings with initialExpandDiagnostics = true
         activeTab.value = "SETTINGS"
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("app_update_card").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("check_updates_button").performScrollTo().assertHeightIsAtLeast(48.dp)
         composeTestRule.onNodeWithTag("settings_live_log_feed").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("pin_quick_tile_button").performScrollTo().assertHeightIsAtLeast(48.dp)
         composeTestRule.onNodeWithTag("open_vpn_settings_button").performScrollTo().assertHeightIsAtLeast(48.dp)
@@ -1212,5 +1248,243 @@ class StressAndRoutingRobolectricTest {
         composeTestRule.onNodeWithTag("clear_logs_settings_button").performScrollTo().assertHeightIsAtLeast(48.dp)
         composeTestRule.onNodeWithTag("reset_settings_button").performScrollTo().assertHeightIsAtLeast(48.dp)
         assertFalse(navigatedDiagnostics)
+    }
+
+    @Test
+    fun roomMigrationChain_v1ToV7_preservesProfilesAndAppRulesWithoutDataLoss() {
+        val dbName = "migration_v1_to_v7_test_${System.nanoTime()}.db"
+        val dbFile = app.getDatabasePath(dbName)
+        dbFile.parentFile?.mkdirs()
+        if (dbFile.exists()) dbFile.delete()
+
+        // 1. Seed a genuine SQLite v1 database matching the initial v1 schema
+        val rawDb = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+        try {
+            rawDb.execSQL(
+                """
+                CREATE TABLE vless_profiles (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    name TEXT NOT NULL,
+                    server TEXT NOT NULL,
+                    port INTEGER NOT NULL,
+                    uuidEncrypted TEXT NOT NULL,
+                    type TEXT NOT NULL,
+                    security TEXT NOT NULL,
+                    sni TEXT NOT NULL,
+                    pbkEncrypted TEXT NOT NULL,
+                    sid TEXT NOT NULL,
+                    fp TEXT NOT NULL,
+                    path TEXT NOT NULL,
+                    serviceName TEXT NOT NULL,
+                    host TEXT NOT NULL,
+                    isSelected INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+            rawDb.execSQL(
+                """
+                CREATE TABLE routing_rules (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    type TEXT NOT NULL,
+                    value TEXT NOT NULL,
+                    action TEXT NOT NULL
+                )
+                """.trimIndent()
+            )
+            rawDb.execSQL(
+                """
+                INSERT INTO vless_profiles
+                (name, server, port, uuidEncrypted, type, security, sni, pbkEncrypted, sid, fp, path, serviceName, host, isSelected)
+                VALUES ('Legacy-Server', '203.0.113.10', 443, 'enc-uuid', 'tcp', 'reality', 'dl.google.com', 'enc-pbk', 'abcd', 'chrome', '', '', '', 1)
+                """.trimIndent()
+            )
+            rawDb.execSQL(
+                "INSERT INTO routing_rules (type, value, action) VALUES ('GEOSITE', 'private', 'DIRECT')"
+            )
+            rawDb.execSQL(
+                "INSERT INTO routing_rules (type, value, action) VALUES ('PROCESS', 'com.google.android.apps.bard', 'PROXY')"
+            )
+            rawDb.version = 1
+        } finally {
+            rawDb.close()
+        }
+
+        // 2. Open with Room v7 using ALL_MIGRATIONS and non-destructive policy
+        val migratedDb = androidx.room.Room.databaseBuilder(app, AppDatabase::class.java, dbName)
+            .addMigrations(*AppDatabase.ALL_MIGRATIONS)
+            .fallbackToDestructiveMigration(false)
+            .allowMainThreadQueries()
+            .build()
+
+        try {
+            val profiles = runBlocking { migratedDb.profileDao().getAllProfiles() }
+            assertEquals("Existing v1 profile must survive full v1->v7 migration", 1, profiles.size)
+            val p = profiles.first()
+            assertEquals("Legacy-Server", p.name)
+            assertEquals("203.0.113.10", p.server)
+            assertEquals(443, p.port)
+            assertTrue(p.isSelected)
+            // Verify migrated default columns from v2..v7
+            assertEquals("", p.flow)
+            assertEquals("auto", p.xhttpMode)
+            assertEquals("/", p.spiderX)
+            assertEquals(VlessProfile.PROTOCOL_VLESS, p.protocol)
+            assertNull(p.subscriptionId)
+            assertEquals("none", p.encryption)
+            assertEquals("", p.pqv)
+
+            // Verify MIGRATION_1_2 cleaned legacy 'private' rule while preserving user's Per-App rule
+            val rules = runBlocking { migratedDb.routingRuleDao().getAllRules() }
+            assertEquals(1, rules.size)
+            assertEquals(RoutingRule.TYPE_PROCESS, rules.first().type)
+            assertEquals("com.google.android.apps.bard", rules.first().value)
+
+            // Verify subscriptions table from MIGRATION_5_6 is fully functional
+            val insertedSubId = runBlocking {
+                migratedDb.subscriptionDao().insertSubscription(
+                    Subscription(
+                        name = "Post-Upgrade Sub",
+                        url = "https://sub.example.com/upgraded",
+                        profileCount = 3
+                    )
+                )
+            }
+            assertTrue(insertedSubId > 0L)
+        } finally {
+            migratedDb.close()
+            dbFile.delete()
+        }
+    }
+
+    @Test
+    fun appUpdateChecker_parsesGitHubReleasesJsonAndSelectsBestApk() {
+        val Updater = com.example.network.AppUpdateChecker
+
+        // 1. Newer release with multiple assets -> picks universal release APK and cleans markdown notes
+        val newerJson = """
+            {
+              "tag_name": "v1.4.0",
+              "draft": false,
+              "html_url": "https://github.com/org/vlessok/releases/tag/v1.4.0",
+              "body": "## Что нового\n- **Ускорен** туннель\n- Исправлены баги",
+              "assets": [
+                {
+                  "name": "SHA256SUMS.txt",
+                  "size": 256,
+                  "browser_download_url": "https://github.com/org/vlessok/releases/download/v1.4.0/SHA256SUMS.txt"
+                },
+                {
+                  "name": "vlessok-v1.4.0-debug.apk",
+                  "size": 15000000,
+                  "browser_download_url": "https://github.com/org/vlessok/releases/download/v1.4.0/vlessok-v1.4.0-debug.apk"
+                },
+                {
+                  "name": "vlessok-v1.4.0-universal-release.apk",
+                  "size": 18432000,
+                  "browser_download_url": "https://github.com/org/vlessok/releases/download/v1.4.0/vlessok-v1.4.0-universal-release.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+        val available = Updater.parseReleaseJson(newerJson, currentVersion = "1.3.1")
+        assertTrue(available is com.example.network.AppUpdateChecker.CheckResult.Available)
+        val release = (available as com.example.network.AppUpdateChecker.CheckResult.Available).release
+        assertEquals("v1.4.0", release.tagName)
+        assertEquals("1.4.0", release.versionName)
+        assertEquals("vlessok-v1.4.0-universal-release.apk", release.apkAssetName)
+        assertEquals(18432000L, release.apkSizeBytes)
+        assertEquals(
+            "https://github.com/org/vlessok/releases/download/v1.4.0/vlessok-v1.4.0-universal-release.apk",
+            release.downloadUrl
+        )
+        assertTrue(release.releaseNotes.contains("Ускорен туннель"))
+
+        // 2. Newer release without APK asset falls back to release html_url
+        val noAssetJson = """
+            {
+              "tag_name": "v1.5.0",
+              "draft": false,
+              "html_url": "https://github.com/org/vlessok/releases/tag/v1.5.0",
+              "body": "",
+              "assets": []
+            }
+        """.trimIndent()
+        val fallbackRes = Updater.parseReleaseJson(noAssetJson, currentVersion = "1.3.1")
+        assertTrue(fallbackRes is com.example.network.AppUpdateChecker.CheckResult.Available)
+        assertEquals(
+            "https://github.com/org/vlessok/releases/tag/v1.5.0",
+            (fallbackRes as com.example.network.AppUpdateChecker.CheckResult.Available).release.downloadUrl
+        )
+
+        // 3. Draft release is ignored (UpToDate)
+        val draftJson = """
+            {
+              "tag_name": "v9.9.9",
+              "draft": true,
+              "html_url": "https://github.com/org/vlessok/releases/tag/v9.9.9",
+              "assets": []
+            }
+        """.trimIndent()
+        assertTrue(Updater.parseReleaseJson(draftJson, currentVersion = "1.3.1") is com.example.network.AppUpdateChecker.CheckResult.UpToDate)
+
+        // 4. Equal or older release -> UpToDate
+        val sameJson = """
+            {
+              "tag_name": "v1.3.1",
+              "draft": false,
+              "html_url": "https://github.com/org/vlessok/releases/tag/v1.3.1",
+              "assets": []
+            }
+        """.trimIndent()
+        val upToDate = Updater.parseReleaseJson(sameJson, currentVersion = "1.3.1")
+        assertTrue(upToDate is com.example.network.AppUpdateChecker.CheckResult.UpToDate)
+        assertEquals("1.3.1", (upToDate as com.example.network.AppUpdateChecker.CheckResult.UpToDate).latestVersion)
+    }
+
+    @Test
+    fun appTelemetry_repairsMissingBinaryDataDbWithoutTouchingUserOrHealthyDbs() {
+        val metricaDir = java.io.File(app.noBackupFilesDir, "appmetrica/analytics/db").apply { mkdirs() }
+        val brokenServiceDb = java.io.File(metricaDir, "service_main.db")
+        val brokenWal = java.io.File(metricaDir, "service_main.db-wal")
+        val healthyAutoInappDb = java.io.File(metricaDir, "auto_inapp.db")
+        val healthyClientDb = java.io.File(metricaDir, "client.db")
+        val userRoomDb = app.getDatabasePath("vpn_client_database").apply { parentFile?.mkdirs() }
+
+        try {
+            // 1. Broken service_main.db missing binary_data table + sidecar WAL
+            android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(brokenServiceDb, null).use { db ->
+                db.execSQL("CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value TEXT, type INTEGER)")
+            }
+            brokenWal.writeText("stale-wal")
+
+            // 2. Healthy auto_inapp.db with binary_data table
+            android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(healthyAutoInappDb, null).use { db ->
+                db.execSQL("CREATE TABLE IF NOT EXISTS binary_data (data_key TEXT PRIMARY KEY, value BLOB)")
+            }
+
+            // 3. Healthy client.db with preferences only (must NOT be removed!)
+            android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(healthyClientDb, null).use { db ->
+                db.execSQL("CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value TEXT, type INTEGER)")
+            }
+
+            // 4. User's Room DB (must NEVER be touched!)
+            android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(userRoomDb, null).use { db ->
+                db.execSQL("CREATE TABLE IF NOT EXISTS vless_profiles (id INTEGER PRIMARY KEY)")
+            }
+
+            val repaired = com.example.telemetry.AppTelemetry.repairCorruptedAppMetricaDbsIfNeeded(app)
+            assertEquals(1, repaired)
+            assertFalse("Broken service_main.db missing binary_data must be removed", brokenServiceDb.exists())
+            assertFalse("Stale WAL sidecar must be removed", brokenWal.exists())
+            assertTrue("Healthy auto_inapp.db must stay intact", healthyAutoInappDb.exists())
+            assertTrue("Healthy client.db must stay intact", healthyClientDb.exists())
+            assertTrue("User vpn_client_database must never be touched", userRoomDb.exists())
+        } finally {
+            brokenServiceDb.delete()
+            brokenWal.delete()
+            healthyAutoInappDb.delete()
+            healthyClientDb.delete()
+            userRoomDb.delete()
+        }
     }
 }

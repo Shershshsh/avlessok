@@ -2,7 +2,7 @@
     <string name="app_name">vlessok</string>
     <string name="nav_dashboard">Обзор</string>
     <string name="nav_profiles">Профили</string>
-    <string name="nav_rules">Правила</string>
+    <string name="nav_rules">Приложения</string>
     <string name="nav_settings">Настройки</string>
     <string name="vpn_notification_channel">Статус VPN-подключения vlessok</string>
     <string name="vpn_notification_title">vlessok — защищённое соединение</string>

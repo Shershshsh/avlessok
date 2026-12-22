@@ -1,5 +1,37 @@
 # Журнал изменений (Changelog)
 
+## v1.3.1 (versionCode 6) — Бесшовные обновления поверх, автопроверка GitHub Releases и техдокументация
+
+### Бесшовные обновления и сохранение состояния
+- **Автовосстановление VPN после обновления (`BootReceiver`, `VlessVpnService`, `VlessPreferencesRepository`)**: состояние `wasVpnActive` сохраняется при `CONNECTED` и не сбрасывается при системной остановке процесса во время установки APK поверх. При получении `ACTION_MY_PACKAGE_REPLACED` клиент очищает устаревшие временные конфиги (`singbox_config.json`, `xray_config.json`, `hev_tunnel.yml`), удаляет legacy не-app правила, логирует переход `versionCode` в `app_upgraded` и автоматически поднимает туннель (с безопасным уведомлением быстрого запуска на Android 14/15).
+- **Защита целостности Room и Keystore (`AppDatabase`, `backup_rules.xml`, `data_extraction_rules.xml`)**: экспортирована полная цепочка миграций `AppDatabase.ALL_MIGRATIONS` (`v1 -> v7`, `fallbackToDestructiveMigration(false)`), удалён устаревший seed `GEOSITE: category-ads-all` из `onCreate`, а зашифрованный Android Keystore файл `vpn_client_database` исключён из облачного бэкапа и кросс-девайс переноса при полном сохранении на локальном обновлении.
+- **CI/CD контроль совместимости подписи (`.github/workflows/ci.yml`, `release.yml`)**: добавлена обязательная проверка `applicationId == "com.vlessok.app"`, наличия канонического ключа `debug.keystore.base64` и сверка SHA-256 отпечатка сертификата собранного APK через `keytool -printcert -jarfile` перед публикацией релиза.
+
+### Встроенная проверка обновлений из GitHub Releases
+- **Модуль `AppUpdateChecker` и `VpnViewModel`**: тихая фоновая проверка `GET /repos/<GITHUB_REPO>/releases/latest` не чаще раза в 6 часов + ручная проверка в Настройках, строгий SemVer-компаратор (стабильный релиз > pre-release), приоритетный выбор `universal`/`release` APK (fallback на `html_url`).
+- **Play-Policy совместимость**: без `REQUEST_INSTALL_PACKAGES` и без загрузки APK в процессе приложения — скачивание передаётся системному браузеру через `Intent.ACTION_VIEW`.
+- **UI обновлений (`SettingsScreen`, `DashboardScreen`, `MainActivity`)**: карточка «Обновление приложения» в Настройках и скрываемый пастельный баннер на главном экране (все кликабельные элементы `>= 48dp`).
+
+### Техническая документация и правила для разработки
+- Созданы [`AGENTS.md`](../AGENTS.md), [`docs/seamless-updates-and-releases.md`](./seamless-updates-and-releases.md) и [`docs/telemetry-and-debugging.md`](./telemetry-and-debugging.md).
+- Актуализированы `README.md`, `docs/architecture.md` и `docs/cores-and-configs.md` под `v1.3.1`.
+
+## v1.3.0 (versionCode 5) — Чистый Per-App VPN, исправление пресета Gemini и телеметрия Yandex AppMetrica
+
+### Маршрутизация и пресет Gemini
+- **Чистая Per-App маршрутизация (`RulesScreen`, `RulePresetEngine`, `VpnViewModel`)**: убраны конфликтующие доменные/IP/geosite правила; 3-я вкладка переименована в **«Приложения»**; добавлена автоматическая очистка устаревших не-app правил при запуске (`cleanupLegacyNonAppRules()`).
+- **Исправлен пресет `Gemini`**: при включении пресета `InstalledAppsLoader.resolveInstalledPackageSet(...)` проверяет установленные пакеты напрямую через `PackageManager` и автоматически добавляет приложение Gemini (`com.google.android.apps.bard`) вместе с системными Google-компаньонами.
+
+### Диагностика и телеметрия (Yandex AppMetrica)
+- **Интеграция Yandex AppMetrica (`io.appmetrica.analytics:analytics:8.6.0`, `AppTelemetry`, `VlessokApp`)**: всегда включённая анонимная телеметрия, сбор JVM/нативных крэшей и ANR, батчинг значимых строк журнала с фильтрацией шума и жёсткая авторедакция всех ключей, UUID, паролей и IP-адресов перед отправкой.
+
+## v1.2.1 (versionCode 4) — Airy Pastel Minimalism (Soft Blush & Pale Cloud Lilac) и Manrope tnum
+
+### Дизайн и типографика
+- **Airy Pastel Minimalism (Material Design 3, WCAG AA)**: ультрасветлый розово-белый фон (`#FFF7FB`), чистые белые карточки (`#FFFFFF`) без тяжёлых теней с деликатными обводками (`#F0C6DC`) и мягкими скруглениями `20–28dp`, зефирные (`#FFF0F7` / `#FFE2F0`) и облачно-лиловые (`#F3ECFF`) поверхности.
+- **Чистый линейный градиент на главной карточке**: плавный переход от нежно-розового к светло-лиловому без шума и текстур, глубокий ягодно-сливовый текст (`#3A1A2E`), малиново-розовые CTA-кнопки (`#C93D7E`), лавандовый вторичный (`#8355D6`) и некислотный изумрудный (`#137A5C`) семантический статус подключения.
+- **Шрифт Manrope + табличные цифры (`tnum`)**: геометрический гротеск `Manrope` по всему интерфейсу с ровными табличными цифрами для скорости, трафика, таймера, задержки и квот подписок.
+
 ## v1.2.0 (versionCode 3) — Пастельный розово-лиловый дизайн, упрощённые настройки, фильтры правил и 64-битный APK
 
 ### Дизайн и UX

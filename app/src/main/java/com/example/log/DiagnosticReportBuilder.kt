@@ -69,21 +69,19 @@ object DiagnosticReportBuilder {
         }.trimEnd()
         sections.add("Состояние VPN и параметры" to statusSummary)
 
-        val appRulesCount = snapshot.routingRules.count { it.type == RoutingRule.TYPE_PROCESS }
-        val domainRulesCount = snapshot.routingRules.count { it.type == RoutingRule.TYPE_DOMAIN }
-        val geoIpRulesCount = snapshot.routingRules.count { it.type == RoutingRule.TYPE_GEOIP }
-        val geoSiteRulesCount = snapshot.routingRules.count { it.type == RoutingRule.TYPE_GEOSITE }
+        val appRules = snapshot.routingRules.filter {
+            it.type == RoutingRule.TYPE_PROCESS && it.action == RoutingRule.ACTION_PROXY
+        }
         val rulesSummary = buildString {
-            appendLine("Всего правил: ${snapshot.routingRules.size}")
-            appendLine("Приложения: $appRulesCount | Домены: $domainRulesCount | GeoIP: $geoIpRulesCount | Geosite: $geoSiteRulesCount")
-            snapshot.routingRules.take(40).forEach { r ->
-                appendLine(" - ${r.type}: ${r.value} -> ${r.action}")
+            appendLine("Выбрано приложений для VPN: ${appRules.size}")
+            appRules.take(50).forEach { r ->
+                appendLine(" - ${r.value}")
             }
-            if (snapshot.routingRules.size > 40) {
-                appendLine(" ... и ещё ${snapshot.routingRules.size - 40}")
+            if (appRules.size > 50) {
+                appendLine(" ... и ещё ${appRules.size - 50}")
             }
         }.trimEnd()
-        sections.add("Правила маршрутизации" to rulesSummary)
+        sections.add("Приложения через VPN" to rulesSummary)
 
         val coreLogText = if (snapshot.coreOutputLines.isNotEmpty()) {
             snapshot.coreOutputLines.joinToString("\n")

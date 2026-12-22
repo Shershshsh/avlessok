@@ -30,9 +30,7 @@ object XrayConfigGenerator {
         val isGlobal = routingMode.equals("GLOBAL", ignoreCase = true)
         val proxyAppRules = rules.filter { it.action == RoutingRule.ACTION_PROXY && it.type == RoutingRule.TYPE_PROCESS }
         val isPerAppProxy = effectivePerAppProxy ?: (!isGlobal && proxyAppRules.isNotEmpty())
-        val nonProcessRules = RoutingRule.sortByPrecedence(
-            rules.filter { it.type != RoutingRule.TYPE_PROCESS }
-        )
+        val routeThroughProxy = isGlobal || isPerAppProxy
 
         // 2. DNS
         val dns = JSONObject()
@@ -49,8 +47,8 @@ object XrayConfigGenerator {
             dns.put("hosts", JSONObject().put(profile.server, serverIp))
         }
 
-        val needsBootstrapDns = dnsLeakProtection && (isGlobal || isPerAppProxy) && !isServerIp && profile.server.isNotBlank()
-        if (dnsLeakProtection && (isGlobal || isPerAppProxy)) {
+        val needsBootstrapDns = dnsLeakProtection && routeThroughProxy && !isServerIp && profile.server.isNotBlank()
+        if (dnsLeakProtection && routeThroughProxy) {
             if (needsBootstrapDns) {
                 if (cleanLocalDns.isNotEmpty()) {
                     dnsServers.put(
@@ -86,37 +84,6 @@ object XrayConfigGenerator {
                 }
             )
             dnsServers.put(cleanLocalDns.ifEmpty { "8.8.8.8" })
-        } else if (dnsLeakProtection) {
-            val proxiedDomains = nonProcessRules
-                .filter {
-                    it.action == RoutingRule.ACTION_PROXY &&
-                        it.type == RoutingRule.TYPE_DOMAIN &&
-                        !RoutingRule.isIpOrCidr(it.value)
-                }
-                .map { "domain:${it.value}" }
-                .distinct()
-                .toMutableList()
-            if (hasGeoAssets) {
-                nonProcessRules
-                    .filter { it.action == RoutingRule.ACTION_PROXY && it.type == RoutingRule.TYPE_GEOSITE }
-                    .map { "geosite:${it.value}" }
-                    .distinct()
-                    .forEach { proxiedDomains.add(it) }
-            }
-            if (proxiedDomains.isNotEmpty()) {
-                dnsServers.put(
-                    JSONObject().apply {
-                        put("address", "https://1.1.1.1/dns-query")
-                        put("domains", JSONArray(proxiedDomains))
-                    }
-                )
-            }
-            if (cleanLocalDns.isNotEmpty()) {
-                dnsServers.put(cleanLocalDns)
-            }
-            dnsServers.put("https+local://8.8.8.8/dns-query")
-            dnsServers.put("8.8.8.8")
-            dnsServers.put("1.1.1.1")
         } else {
             if (cleanLocalDns.isNotEmpty()) {
                 dnsServers.put(cleanLocalDns)
@@ -377,50 +344,11 @@ object XrayConfigGenerator {
             put("outboundTag", "direct")
         })
 
-        if (!isGlobal) {
-            for (rule in nonProcessRules) {
-                val cleanValue = rule.value.trim()
-                if (cleanValue.isEmpty()) continue
-                val outboundTag = when (rule.action) {
-                    RoutingRule.ACTION_PROXY -> "proxy"
-                    RoutingRule.ACTION_DIRECT -> "direct"
-                    else -> "block"
-                }
-                when (rule.type) {
-                    RoutingRule.TYPE_DOMAIN -> {
-                        routingRules.put(JSONObject().apply {
-                            put("type", "field")
-                            if (RoutingRule.isIpOrCidr(cleanValue)) {
-                                put("ip", JSONArray().put(RoutingRule.toCidr(cleanValue)))
-                            } else {
-                                put("domain", JSONArray().put("domain:$cleanValue"))
-                            }
-                            put("outboundTag", outboundTag)
-                        })
-                    }
-                    RoutingRule.TYPE_GEOSITE -> if (hasGeoAssets) {
-                        routingRules.put(JSONObject().apply {
-                            put("type", "field")
-                            put("domain", JSONArray().put("geosite:$cleanValue"))
-                            put("outboundTag", outboundTag)
-                        })
-                    }
-                    RoutingRule.TYPE_GEOIP -> if (hasGeoAssets) {
-                        routingRules.put(JSONObject().apply {
-                            put("type", "field")
-                            put("ip", JSONArray().put("geoip:$cleanValue"))
-                            put("outboundTag", outboundTag)
-                        })
-                    }
-                }
-            }
-        }
-
-        // Explicit catch-all rule
+        // Explicit catch-all rule (pure GLOBAL / Per-App)
         routingRules.put(JSONObject().apply {
             put("type", "field")
             put("network", "tcp,udp")
-            put("outboundTag", if (isGlobal || isPerAppProxy) "proxy" else "direct")
+            put("outboundTag", if (routeThroughProxy) "proxy" else "direct")
         })
 
         root.put("routing", JSONObject().apply {

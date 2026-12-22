@@ -19,8 +19,8 @@ android {
     applicationId = "com.vlessok.app"
     minSdk = 26
     targetSdk = 34
-    versionCode = 3
-    versionName = "1.2.0"
+    versionCode = 6
+    versionName = "1.3.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     ndk {
@@ -105,6 +105,7 @@ dependencies {
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
   implementation("com.zaneschepke:hevtunnel:1.0.1")
+  implementation(libs.appmetrica.analytics)
   // implementation(libs.coil.compose)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)

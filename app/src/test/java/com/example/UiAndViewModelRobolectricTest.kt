@@ -87,7 +87,7 @@ class UiAndViewModelRobolectricTest {
     }
 
     @Test
-    fun configGenerators_handleDomainLoopFallbackBlankRulesAndPerAppWhitelist() {
+    fun configGenerators_handleDomainLoopFallbackAndPurePerAppWhitelist() {
         val domainProfile = VlessProfile(
             name = "DomainNode",
             server = "vpn.example.com",
@@ -103,7 +103,6 @@ class UiAndViewModelRobolectricTest {
         )
 
         val rules = listOf(
-            RoutingRule(type = RoutingRule.TYPE_DOMAIN, value = "   ", action = RoutingRule.ACTION_PROXY),
             RoutingRule(type = RoutingRule.TYPE_PROCESS, value = "com.android.chrome", action = RoutingRule.ACTION_PROXY)
         )
 
@@ -114,7 +113,8 @@ class UiAndViewModelRobolectricTest {
                 rules = rules,
                 dnsLeakProtection = true,
                 blockIpv6 = true,
-                serverIp = ""
+                serverIp = "",
+                effectivePerAppProxy = true
             )
         )
         val sbRoute = sbJson.getJSONObject("route")
@@ -131,27 +131,28 @@ class UiAndViewModelRobolectricTest {
                 dnsLeakProtection = true,
                 blockIpv6 = true,
                 serverIp = "",
-                hasGeoAssets = false
+                hasGeoAssets = false,
+                effectivePerAppProxy = true
             )
         )
         val xrayRules = xrayJson.getJSONObject("routing").getJSONArray("rules").toString()
         assertTrue(xrayRules.contains("full:vpn.example.com"))
-        assertFalse(xrayRules.contains("domain:   "))
         assertEquals("proxy", xrayJson.getJSONArray("outbounds").getJSONObject(0).getString("tag"))
 
-        val sbWithGeo = JSONObject(
+        // Legacy geosite/domain rules are ignored and never emit remote rule_set downloads
+        val sbNoRuleSets = JSONObject(
             SingBoxConfigGenerator.generate(
                 profile = domainProfile,
                 routingMode = "RULE",
                 rules = listOf(RoutingRule(type = RoutingRule.TYPE_GEOSITE, value = "youtube", action = RoutingRule.ACTION_PROXY)),
                 dnsLeakProtection = true,
                 blockIpv6 = true,
-                serverIp = "1.2.3.4"
+                serverIp = "1.2.3.4",
+                effectivePerAppProxy = false
             )
         )
-        val ruleSets = sbWithGeo.getJSONObject("route").getJSONArray("rule_set")
-        assertEquals(1, ruleSets.length())
-        assertEquals("proxy", ruleSets.getJSONObject(0).getString("download_detour"))
+        assertFalse(sbNoRuleSets.getJSONObject("route").has("rule_set"))
+        assertEquals("direct", sbNoRuleSets.getJSONObject("route").getString("final"))
     }
 
     @Test
@@ -353,10 +354,10 @@ class UiAndViewModelRobolectricTest {
 
     @Test
     @Config(sdk = [34], qualifiers = "w411dp-h891dp")
-    fun rulesScreen_displaysOptInVpnFlowOptionalBlockAndClearApps() {
+    fun rulesScreen_displaysInlinePerAppSelectorAndClearsSelectedApps() {
         runBlocking {
             ruleRepo.insertRuleWithNormalization(RoutingRule.TYPE_PROCESS, "org.telegram.messenger", RoutingRule.ACTION_PROXY)
-            ruleRepo.insertRuleWithNormalization(RoutingRule.TYPE_DOMAIN, "youtube.com", RoutingRule.ACTION_PROXY)
+            ruleRepo.insertRuleWithNormalization(RoutingRule.TYPE_PROCESS, "com.google.android.apps.bard", RoutingRule.ACTION_PROXY)
         }
 
         composeTestRule.setContent {
@@ -370,18 +371,26 @@ class UiAndViewModelRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("rule_block_toggle").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("per_app_whitelist_notice").assertIsDisplayed()
+        // Legacy domain/block controls are gone; inline Per-App controls are displayed
+        composeTestRule.onNodeWithTag("rule_block_toggle").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("add_rule_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("app_search_input").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("app_row_org.telegram.messenger").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("app_row_com.google.android.apps.bard").assertIsDisplayed()
         composeTestRule.onNodeWithTag("clear_app_rules_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("clear_all_rules_button").assertIsDisplayed()
-        composeTestRule.onNodeWithText("ОБХОД").assertDoesNotExist()
 
-        // Resetting app rules removes only TYPE_PROCESS and keeps domain rules intact
-        composeTestRule.onNodeWithTag("clear_app_rules_button").performClick()
+        // Toggling a single app switch removes only that app from VPN
+        composeTestRule.onNodeWithTag("app_switch_org.telegram.messenger").performClick()
         awaitCondition {
             val current = viewModel.routingRules.value
-            current.size == 1 && current.first().type == RoutingRule.TYPE_DOMAIN
+            current.size == 1 && current.first().value == "com.google.android.apps.bard"
         }
+
+        // Clearing all apps opens confirmation dialog and clears remaining apps cleanly
+        composeTestRule.onNodeWithTag("clear_app_rules_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("confirm_clear_apps_button").assertIsDisplayed().performClick()
+        awaitCondition { viewModel.routingRules.value.isEmpty() }
     }
 
     @Test

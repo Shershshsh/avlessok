@@ -21,16 +21,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -58,6 +58,7 @@ import com.example.data.VlessPreferencesRepository
 import com.example.data.VlessProfileRepository
 import com.example.log.VpnLogger
 import com.example.parser.VlessUrlParser
+import com.example.telemetry.AppTelemetry
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.ProfilesScreen
 import com.example.ui.screens.RulesScreen
@@ -80,7 +81,7 @@ private enum class AppTab(
 ) {
     DASHBOARD("dashboard", R.string.nav_dashboard, Icons.Filled.Home, Icons.Outlined.Home, "nav_dashboard"),
     PROFILES("profiles", R.string.nav_profiles, Icons.Filled.Lock, Icons.Outlined.Lock, "nav_profiles"),
-    RULES("rules", R.string.nav_rules, Icons.Filled.Menu, Icons.Outlined.Menu, "nav_rules"),
+    RULES("apps", R.string.nav_rules, Icons.Filled.Apps, Icons.Outlined.Apps, "nav_rules"),
     SETTINGS("settings", R.string.nav_settings, Icons.Filled.Settings, Icons.Outlined.Settings, "nav_settings")
 }
 
@@ -97,12 +98,14 @@ class MainActivity : ComponentActivity() {
     ) { result ->
         if (result.resultCode == RESULT_OK) {
             VpnLogger.logAction("VPN", "Системное разрешение VPN получено")
+            AppTelemetry.trackEvent("vpn_permission_result", mapOf("granted" to true))
             val active = viewModel.selectedProfile.value
             if (active != null) {
                 viewModel.startVpnServiceDirectly(this, active.id)
             }
         } else {
             VpnLogger.logAction("VPN", "Пользователь отклонил системное разрешение VPN")
+            AppTelemetry.trackEvent("vpn_permission_result", mapOf("granted" to false))
         }
     }
 
@@ -127,6 +130,7 @@ class MainActivity : ComponentActivity() {
         } catch (e: Throwable) {
             initException = e
             VpnLogger.logError("Инициализация", "MainActivity.onCreate", e)
+            AppTelemetry.trackError("main_activity_init_failed", "Critical initialization failed", e)
             android.util.Log.e("MainActivity", "Critical initialization failed", e)
         }
 
@@ -216,7 +220,12 @@ private fun MainAppShell(
         if (currentTab != target) {
             currentTab = target
             VpnLogger.logAction("Навигация", "Вкладка: ${target.route}")
+            AppTelemetry.trackScreen(target.route)
         }
+    }
+
+    LaunchedEffect(Unit) {
+        AppTelemetry.trackScreen(currentTab.route)
     }
 
     val navigateToDiagnostics: () -> Unit = {
@@ -345,6 +354,17 @@ private fun MainAppShell(
             }
         } else {
             onShowMessage("Не удалось подготовить файл отчёта.")
+        }
+    }
+
+    val onOpenUpdateUrl: (String) -> Unit = { url ->
+        try {
+            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(viewIntent)
+        } catch (_: Exception) {
+            onShowMessage("Не найден браузер для скачивания обновления.")
         }
     }
 
@@ -512,6 +532,7 @@ private fun MainAppShell(
                             onOpenAppSettings = onOpenAppSettingsScreen,
                             onRequestPinQuickTile = onRequestPinQuickTile,
                             onOpenVpnSettings = onOpenVpnSystemSettings,
+                            onOpenUpdateUrl = onOpenUpdateUrl,
                             modifier = Modifier.widthIn(max = 680.dp)
                         )
                     }
@@ -576,6 +597,7 @@ private fun MainAppShell(
                     onOpenAppSettings = onOpenAppSettingsScreen,
                     onRequestPinQuickTile = onRequestPinQuickTile,
                     onOpenVpnSettings = onOpenVpnSystemSettings,
+                    onOpenUpdateUrl = onOpenUpdateUrl,
                     modifier = Modifier.padding(innerPadding)
                 )
             }
@@ -601,6 +623,7 @@ private fun TabContent(
     onOpenAppSettings: () -> Unit,
     onRequestPinQuickTile: () -> Unit,
     onOpenVpnSettings: () -> Unit,
+    onOpenUpdateUrl: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     when (currentTab) {
@@ -610,6 +633,7 @@ private fun TabContent(
             onNavigateToRules = onNavigateToRules,
             onNavigateToDiagnostics = onNavigateToDiagnostics,
             onToggleConnection = onToggleConnection,
+            onOpenUpdateUrl = onOpenUpdateUrl,
             modifier = modifier
         )
         AppTab.PROFILES -> ProfilesScreen(
@@ -632,6 +656,7 @@ private fun TabContent(
             onOpenVpnSettings = onOpenVpnSettings,
             onCopyDiagnostics = onCopyDiagnostics,
             onShareDiagnostics = onShareDiagnostics,
+            onOpenUpdateUrl = onOpenUpdateUrl,
             modifier = modifier
         )
     }

@@ -29,6 +29,9 @@ interface RoutingRuleDao {
     @Query("DELETE FROM routing_rules")
     suspend fun clearAllRules()
 
+    @Query("DELETE FROM routing_rules WHERE type != 'PROCESS' OR action != 'PROXY'")
+    suspend fun deleteNonProxyAppRules(): Int
+
     @Transaction
     suspend fun upsertRule(type: String, normalizedValue: String, action: String): UpsertResult {
         val existing = findRule(type, normalizedValue)
