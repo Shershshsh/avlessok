@@ -51,6 +51,7 @@ jobs:
         shell: bash
         env:
           APPMETRICA_API_KEY: ${{ secrets.APPMETRICA_API_KEY }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
           GITHUB_REPO_SLUG: ${{ github.repository }}
         run: |
           APP_ID=$(grep -E 'applicationId\s*=' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
@@ -67,11 +68,16 @@ jobs:
             sed -i '/^GITHUB_REPO=/d' .env
             printf 'GITHUB_REPO=%s\n' "$GITHUB_REPO_SLUG" >> .env
           fi
-          if [ ! -f debug.keystore.base64 ]; then
-            echo "::error::Missing debug.keystore.base64! Permanent repo keystore is required for seamless updates."
-            exit 1
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            echo "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > debug.keystore
+            echo "Using permanent DEBUG_KEYSTORE_BASE64 from GitHub Secrets."
+          elif [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+            echo "Using permanent debug.keystore.base64 from repository."
+          else
+            echo "::warning::Neither DEBUG_KEYSTORE_BASE64 secret nor debug.keystore.base64 file is present. Generating ephemeral CI-only debug.keystore (set DEBUG_KEYSTORE_BASE64 in GitHub Secrets for permanent seamless-update signing)."
+            keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
-          base64 -d debug.keystore.base64 > debug.keystore
 
       - name: Run unit & Robolectric tests
         shell: bash

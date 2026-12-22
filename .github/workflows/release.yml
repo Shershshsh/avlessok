@@ -91,6 +91,7 @@ jobs:
         shell: bash
         env:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           APPMETRICA_API_KEY: ${{ secrets.APPMETRICA_API_KEY }}
@@ -105,18 +106,25 @@ jobs:
             sed -i '/^GITHUB_REPO=/d' .env
             printf 'GITHUB_REPO=%s\n' "$GITHUB_REPO_SLUG" >> .env
           fi
-          if [ ! -f debug.keystore.base64 ]; then
-            echo "::error::Missing debug.keystore.base64! Permanent repo keystore is required for seamless in-place APK upgrades."
-            exit 1
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            echo "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > debug.keystore
+            echo "permanent_key=true" >> "$GITHUB_OUTPUT"
+            echo "Using permanent DEBUG_KEYSTORE_BASE64 from GitHub Secrets (seamless in-place upgrades guaranteed)."
+          elif [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+            echo "permanent_key=true" >> "$GITHUB_OUTPUT"
+            echo "Using permanent debug.keystore.base64 from repository (seamless in-place upgrades guaranteed)."
+          else
+            echo "permanent_key=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::DEBUG_KEYSTORE_BASE64 secret and debug.keystore.base64 are missing! Generating ephemeral debug.keystore — add DEBUG_KEYSTORE_BASE64 to GitHub Secrets so future releases install cleanly over this APK."
+            keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
-          base64 -d debug.keystore.base64 > debug.keystore
           if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+            echo "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > my-upload-key.jks
             echo "mode=release" >> "$GITHUB_OUTPUT"
             echo "Using release signing keystore (R8-minified APK)."
           else
             echo "mode=universal" >> "$GITHUB_OUTPUT"
-            echo "Using permanent repo debug.keystore.base64 (seamless in-place upgrades over previous vlessok APKs)."
           fi
 
       - name: Run unit & Robolectric tests

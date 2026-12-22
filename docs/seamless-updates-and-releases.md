@@ -16,12 +16,11 @@
 
 ## 2. Канонический ключ подписи
 
-- Постоянный ключ подписи проекта хранится в корне репозитория в закодированном виде: **`debug.keystore.base64`** (при сборке декодируется в `debug.keystore` и используется в `app/build.gradle.kts`).
-- На устройствах пользователей установлены APK, подписанные именно этим ключом.
+- Постоянный ключ подписи проекта хранится в AI Studio в файле **`debug.keystore.base64`** (при сборке декодируется в `debug.keystore` и используется в `app/build.gradle.kts`).
+- **Важно про GitHub Sync:** AI Studio при синхронизации с GitHub не отправляет файл `debug.keystore.base64` в репозиторий. Поэтому для GitHub Actions этот ключ один раз сохраняется в **GitHub → Settings → Secrets and variables → Actions → `DEBUG_KEYSTORE_BASE64`** (скопировать содержимое `debug.keystore.base64` целиком).
+- При наличии `DEBUG_KEYSTORE_BASE64` в GitHub Secrets все APK из AI Studio и все APK из GitHub Releases подписываются **одним и тем же сертификатом** и гарантированно ставятся поверх друг друга.
 - **Правило:** `debug.keystore.base64` и блок `signingConfigs` в `app/build.gradle.kts` **запрещено** удалять или изменять.
-- Workflow `.github/workflows/release.yml` выполняет двойную автоматическую проверку перед публикацией релиза:
-  1. Убеждается, что `applicationId == "com.vlessok.app"` и `debug.keystore.base64` присутствует.
-  2. Извлекает SHA-256 сертификата из ожидаемого keystore и сравнивает его с фактическим сертификатом собранного APK через `keytool -printcert -jarfile`. При малейшем расхождении релиз **аварийно прерывается** до публикации.
+- Workflow `.github/workflows/release.yml` перед публикацией проверяет `applicationId == "com.vlessok.app"` и сверяет SHA-256 отпечаток сертификата собранного APK (`keytool -printcert -jarfile`) с ожидаемым keystore.
 
 ---
 

@@ -11,7 +11,7 @@
 | Инвариант | Текущее значение | Запрещено |
 |---|---|---|
 | `applicationId` | `com.vlessok.app` (`app/build.gradle.kts`) | Менять, добавлять `applicationIdSuffix` или `productFlavors` |
-| Ключ подписи | `debug.keystore.base64` (в корне репозитория) | Изменять, перегенерировать, удалять `debug.keystore.base64`, `debug.keystore` или секцию `signingConfigs` в `app/build.gradle.kts` |
+| Ключ подписи | `debug.keystore.base64` (в AI Studio) + GitHub Secret `DEBUG_KEYSTORE_BASE64` (в Actions, т.к. синк AI Studio не пушит `*.keystore*`) | Изменять, перегенерировать, удалять `debug.keystore.base64`, `debug.keystore` или секцию `signingConfigs` в `app/build.gradle.kts` |
 | Версионирование | `versionCode` строго монотонно возрастает (`6` для `v1.3.1`) | Понижать или дублировать `versionCode` между релизами |
 | Имя Room БД | `"vpn_client_database"` (`AppDatabase.kt`) | Переименовывать файл БД или включать `fallbackToDestructiveMigration(true)` |
 | Имя DataStore | `"vless_settings"` (`VlessPreferencesRepository.kt`) | Переименовывать файл DataStore или удалять существующие ключи без миграции |
